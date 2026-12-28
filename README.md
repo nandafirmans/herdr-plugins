@@ -50,7 +50,7 @@ My [herdr](https://herdr.dev) plugins.
 
 ## Use
 
-**coordinator:** press the prefix, then `t`. It opens on the task list the coordinator keeps in `~/.local/state/coordinator/tasks.md`; `⚠` marks a task in progress whose worker is not working. `Tab` switches to the diagram, then the tree. Move with the arrows or `h`/`j`/`k`/`l`, jump with Enter, close with `q` or Esc. The tab bar count is hidden when nothing is waiting.
+**coordinator:** press the prefix, then `t`. It opens on the task list the coordinator keeps in `~/.local/state/coordinator/tasks.md`, or on the diagram while that list is empty; `⚠` marks a task in progress whose worker is not working. `Tab` switches between the list, the diagram and the tree. Move with the arrows or `h`/`j`/`k`/`l`, jump with Enter, close with `q` or Esc. The tab bar count is hidden when nothing is waiting.
 
 The coordinator and workers are told apart by a `link` pane label (`coordinator` for the lead, any other value for a worker), which the [coordinator skill](https://github.com/nandafirmans/skills) sets. With several coordinators, a worker's `boss` label holds its coordinator's pane ID; a worker without one goes to the coordinator in its workspace.
 

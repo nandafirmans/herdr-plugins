@@ -91,7 +91,7 @@ def board(tasks, agents, workspaces, width):
             text = f"  {task['task'][:title]:<{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
             pane = (worker or boss or {}).get("pane_id")
             rows.append(({"key": f"task {task['id']}", "pane": pane, "status": "blocked" if stale else TASK_COLORS.get(status, "")}, text))
-    return rows or [(None, "No tasks yet. The coordinator adds one when you give it work.")]
+    return rows or [(None, "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")]
 
 
 def tree(teams, others):
@@ -208,17 +208,20 @@ def main(screen):
         curses.init_pair(pair, color, -1)
         colors[status] = curses.color_pair(pair)
     screen.timeout(2000)  # reload every 2s while no key is pressed
-    selected, view = None, VIEWS[0]
+    selected, view = None, None
     while True:
         height, width = screen.getmaxyx()
         try:
             agents = herdr("agent", "list")["agents"]
             workspaces = herdr("workspace", "list")["workspaces"]
             found, tasks = groups(agents, workspaces), read_tasks()
+            if not view:  # open on the task list, unless it has nothing to show
+                view = "tasks" if any(node for node, _ in board(tasks, agents, workspaces, width)) else "diagram"
             footer = f"tab: {VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]} · arrows: move · enter: jump · q: close"
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             agents, workspaces, found, tasks, footer = [], [], ([], []), [], f"herdr failed: {error}"
 
+        view = view or "diagram"
         as_diagram = view == "diagram"
         if as_diagram:
             texts, boxes = diagram(*found, width - 1)
