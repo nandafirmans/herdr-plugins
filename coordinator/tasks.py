@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from datetime import datetime, timedelta
 from itertools import groupby
 from pathlib import Path
@@ -89,9 +90,67 @@ def board(tasks, agents, workspaces, width):
             last = task["updated"] if status == "done" else f"⚠ {task['worker']} {state}".replace("  ", " ") if stale else task["worker"]
             note = max(width - title - 48, 10)
             text = f"  {task['task'][:title]:<{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
-            pane = (worker or boss or {}).get("pane_id")
-            rows.append(({"key": f"task {task['id']}", "pane": pane, "status": "blocked" if stale else TASK_COLORS.get(status, "")}, text))
+            # The user answers the coordinator; only a running task leads to its worker, to watch it.
+            target = (worker or boss) if status == "doing" else (boss or worker)
+            pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
+            color = "blocked" if stale else TASK_COLORS.get(status, "")
+            about = {"Status": heading.split(",")[0].lower(), "Note": task["note"], "Worker": f"{task['worker']} ({state})" if task["worker"] else "none"}
+            about |= {"Coordinator": space or "gone", "Updated": task["updated"]}
+            rows.append(({"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": color, "title": f"{task['id']}. {task['task']}", "about": about}, text))
     return rows or [(None, "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")]
+
+
+def detail(node, width):
+    """Return the lines showing one task in full."""
+    width = max(min(width, 90), 30)
+    lines = [*textwrap.wrap(node["title"], width), ""]
+    for name, value in node["about"].items():
+        lines += textwrap.wrap(value or "-", width, initial_indent=f"{name:<13}", subsequent_indent=" " * 13)
+    return lines
+
+
+def message(node, answer):
+    """Return the prompt that brings the user's answer to the coordinator, with what it answers."""
+    note = node["about"]["Note"]
+    asked = f' It says: "{note}".' if note else ""
+    return f'My reply on task {node["title"]} (status: {node["about"]["Status"]}).{asked}\n\n{answer}'
+
+
+def ask(screen, node, answer=""):
+    """Let the user type a reply under the task, from a draft if there is one; return it, or "" when cancelled."""
+    curses.curs_set(1)
+    screen.timeout(-1)
+    try:
+        while True:
+            height, width = screen.getmaxyx()
+            room = max(min(width - 4, 90), 30)
+            lines = [*detail(node, width - 4), ""]
+            typed = textwrap.wrap(f"> {answer}_", room, drop_whitespace=False)
+            shown = (lines + typed)[-(height - 1):]  # keep the reply in view on a small screen
+            typed_from = len(shown) - len(typed)
+            left = max((width - room) // 2, 0)
+            above = max((height - 1 - len(shown)) // 2, 0)
+            screen.erase()
+            for y, line in enumerate(shown):
+                line = line[:-1] if y == len(shown) - 1 else line  # the "_" only holds the cursor's place
+                screen.addnstr(above + y, left, line, width - 1 - left, curses.A_BOLD if y >= typed_from else 0)
+            screen.addnstr(height - 1, 0, "enter: send to the coordinator · esc: cancel", width - 1, curses.A_DIM)
+            screen.move(above + len(shown) - 1, min(left + len(shown[-1]) - 1, width - 1))
+            key = screen.get_wch()
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                return answer.strip()
+            if key == "\x1b":
+                return ""
+            if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                answer = answer[:-1]
+            elif key == "\x15":  # ctrl+u
+                answer = ""
+            elif isinstance(key, str) and key.isprintable():
+                answer += key
+    finally:
+        curses.flushinp()  # the rest of a pasted text must not act as keys in the list
+        curses.curs_set(0)
+        screen.timeout(2000)
 
 
 def tree(teams, others):
@@ -208,7 +267,7 @@ def main(screen):
         curses.init_pair(pair, color, -1)
         colors[status] = curses.color_pair(pair)
     screen.timeout(2000)  # reload every 2s while no key is pressed
-    selected, view = None, None
+    selected, view, opened, notice, draft = None, None, None, "", ""  # opened: key of the task shown in full
     while True:
         height, width = screen.getmaxyx()
         try:
@@ -217,7 +276,7 @@ def main(screen):
             found, tasks = groups(agents, workspaces), read_tasks()
             if not view:  # open on the task list, unless it has nothing to show
                 view = "tasks" if any(node for node, _ in board(tasks, agents, workspaces, width)) else "diagram"
-            footer = f"tab: {VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]} · arrows: move · enter: jump · q: close"
+            footer = f"tab: {VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]} · arrows: move · enter: {'open' if view == 'tasks' else 'jump'} · q: close"
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             agents, workspaces, found, tasks, footer = [], [], ([], []), [], f"herdr failed: {error}"
 
@@ -229,6 +288,11 @@ def main(screen):
             rows = board(tasks, agents, workspaces, width - 2) if view == "tasks" else tree(*found)
             texts = [(y, 0, line) for y, (_, line) in enumerate(rows)]
             boxes = [(node, y, 0) for y, (node, _) in enumerate(rows) if node]
+        shown = next((node for node, _, _ in boxes if opened and node.get("key") == opened), None)
+        if shown:
+            texts, boxes = [(y, 0, line) for y, line in enumerate(detail(shown, width - 4))], []
+            footer = "enter: reply · " if shown["boss"] else ""
+            footer += (f"g: go to the {shown['place']} · " if shown["pane"] else "") + "q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
@@ -244,7 +308,7 @@ def main(screen):
         for y, x, text in texts:
             if not (top <= y < top + visible and x + left < width - 1):
                 continue
-            attr = 0
+            attr = curses.A_BOLD | colors.get(shown["status"], 0) if shown and y == 0 else 0
             for number, (node, by, bx) in enumerate(boxes):
                 inside = by <= y < by + span and (not as_diagram or bx <= x < bx + BOX)
                 if inside:
@@ -255,25 +319,46 @@ def main(screen):
             screen.addnstr(y - top + above, x + left, text, width - 1 - x - left, attr)
         if not texts:
             screen.addnstr(0, 0, "Nothing waiting on you", width - 1)
-        screen.addnstr(height - 1, 0, footer, width - 1, curses.A_DIM)
+        screen.addnstr(height - 1, 0, notice or footer, width - 1, curses.A_BOLD if notice else curses.A_DIM)
 
         key = screen.getch()
+        enter = key in (ord("\n"), curses.KEY_ENTER)
+        if key != -1:
+            notice = ""
+        if shown and enter and shown["boss"]:
+            answer, draft = ask(screen, shown, draft), ""
+            if answer:
+                try:
+                    herdr("agent", "prompt", shown["boss"], message(shown, answer))
+                    opened, notice = None, "Sent to the coordinator."
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+                    reason = (getattr(error, "stderr", "") or str(error)).strip()
+                    draft, notice = answer, f"Not sent (enter: try again, g: go there): {reason}"
+            continue
+        if shown and not (key == ord("g") and shown["pane"]):
+            if key in (ord("q"), 27, curses.KEY_LEFT, curses.KEY_BACKSPACE, 127):
+                opened, draft = None, ""
+            continue
         if key in (ord("q"), 27):
             return
         if key in (ord("\t"), ord("v")):
             view = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]
-        if not keys:
+        if not keys and not shown:
             continue
         if key in (ord("h"), ord("j"), ord("k"), ord("l"), curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_UP, curses.KEY_RIGHT):
             index = move(boxes, index, key)
-        selected = keys[index]
-        pane = boxes[index][0]["pane"]
-        if key in (ord("\n"), curses.KEY_ENTER) and pane:
+        if not shown:
+            selected = keys[index]
+        node = shown or boxes[index][0]
+        pane = node["pane"]
+        if enter and "about" in node and not shown:
+            opened = selected
+        elif (enter or shown) and pane:
             try:
                 herdr("agent", "focus", pane)
                 return
             except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-                selected = None  # the agent is gone; the next reload drops it
+                selected = opened = None  # the agent is gone; the next reload drops it
 
 
 if __name__ == "__main__":

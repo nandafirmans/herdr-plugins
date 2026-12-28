@@ -2,7 +2,7 @@ import curses
 import unittest
 from datetime import datetime
 
-from tasks import FIELDS, board, diagram, groups, move, summary, tree
+from tasks import FIELDS, board, detail, diagram, groups, message, move, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -90,7 +90,23 @@ class TasksTest(unittest.TestCase):
         busy = "\n".join(line for _, line in board([dict(zip(FIELDS, rows[3]))], agents, SPACES, 130))
         self.assertNotIn("⚠", busy)
         self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", None, None])
+        self.assertEqual((lines["Approve"][0]["pane"], lines["Approve"][0]["place"]), ("boss", "coordinator"))
         self.assertTrue(all(len(line) <= 130 for _, line in found))
+
+    def test_detail_shows_the_whole_task(self):
+        note = "push the merges, " * 12 + "then close the ticket"
+        row = ("7", "needs-you", "A title far longer than its column " * 3, note, "dev-1", "gone", "2026-12-28 17:10")
+        node = next(node for node, _ in board([dict(zip(FIELDS, row))], [], SPACES, 100) if node)
+        lines = detail(node, 60)
+        self.assertTrue(all(len(line) <= 60 for line in lines))
+        text = " ".join(" ".join(lines).split())
+        self.assertIn(note, text)
+        self.assertIn(row[2].strip(), text)
+        self.assertIn("Worker dev-1 (gone)", text)
+        sent = message(node, "yes, push them")
+        self.assertIn("task 7. A title", sent)
+        self.assertIn(note, sent)
+        self.assertTrue(sent.endswith("\n\nyes, push them"))
 
     def test_summary_counts_waiting_and_is_empty_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]
