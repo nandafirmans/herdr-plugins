@@ -11,7 +11,7 @@ def agent(pane, status, link=""):
 SPACES = [{"workspace_id": "w1", "label": "standard"}]
 AGENTS = [
     agent("boss", "working", "★ coordinator"),
-    *[agent(f"w{n}", "working", "↳ coordinator") for n in range(4)],
+    *[agent(f"w{n}", "working", "developer") for n in range(4)],
     agent("p1", "done"),
     agent("p2", "idle"),
     agent("p3", "blocked"),
@@ -26,7 +26,7 @@ class TasksTest(unittest.TestCase):
         self.assertEqual([node["pane"] for node in others], ["p3", "p1", "p2"])
 
     def test_workers_without_a_coordinator_are_listed_by_workspace(self):
-        boss, workers, others = groups([agent("w", "done", "↳ coordinator")], SPACES)
+        boss, workers, others = groups([agent("w", "done", "developer")], SPACES)
         self.assertEqual((boss, workers, [node["pane"] for node in others]), (None, [], ["w"]))
 
     def test_tree_nests_workers(self):

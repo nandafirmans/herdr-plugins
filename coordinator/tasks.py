@@ -36,8 +36,8 @@ def groups(agents, workspaces):
         for agent in agents
     ]
     # shortcut: the label does not say which coordinator owns a worker, so the first one gets them all.
-    boss = next((node for node in nodes if node["link"].startswith("★")), None)
-    workers = [node for node in nodes if boss and node["link"].startswith("↳")]
+    boss = next((node for node in nodes if node["link"].endswith("coordinator")), None)
+    workers = [node for node in nodes if boss and node["link"] and not node["link"].endswith("coordinator")]
     others = [node for node in nodes if node is not boss and node not in workers]
     others.sort(key=lambda node: (node["space"], WAITING.index(node["status"]) if node["status"] in WAITING else len(WAITING)))
     return boss, workers, others

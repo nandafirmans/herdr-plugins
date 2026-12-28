@@ -52,7 +52,7 @@ My [herdr](https://herdr.dev) plugins.
 
 **coordinator:** press the prefix, then `t`. `Tab` switches between the diagram and the tree. Move with the arrows or `h`/`j`/`k`/`l`, jump with Enter, close with `q` or Esc. The tab bar count is hidden when nothing is waiting.
 
-The coordinator and workers are told apart by a `link` pane label (`★ coordinator`, `↳ coordinator`), which the [coordinator skill](https://github.com/nandafirmans/skills) sets.
+The coordinator and workers are told apart by a `link` pane label (`coordinator` for the lead, any other value for a worker), which the [coordinator skill](https://github.com/nandafirmans/skills) sets.
 
 **concise-tabs:** runs on its own when an agent's status changes. Tabs you named yourself are left alone.
 
