@@ -17,7 +17,7 @@ class ConciseTabsTest(unittest.TestCase):
             "Herdr tab naming from Claude/OMP": "Herdr tab naming",
             "π: \U000f05d2 HOME: Diagnose empty home profile card": "HOME: empty home profile",
             "Sonarqube stuff in /fe-backlog": "Sonarqube /fe-backlog",
-            "HDTKT-2612-00067924 ticket": "HDTKT-2612-00067924",
+            "ABC-1234 ticket": "ABC-1234",
             "Review": "Review",
             "x" * 60: "x" * MAX_LENGTH,
             "": "",
