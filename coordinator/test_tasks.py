@@ -1,7 +1,8 @@
 import curses
 import unittest
+from datetime import datetime
 
-from tasks import diagram, groups, move, summary, tree
+from tasks import FIELDS, board, diagram, groups, move, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -59,6 +60,37 @@ class TasksTest(unittest.TestCase):
         self.assertTrue(all(x < 64 for _, x in taken))
         self.assertEqual(boxes[move(boxes, 0, curses.KEY_DOWN)][0]["pane"], "w0")
         self.assertEqual(boxes[move(boxes, 2, curses.KEY_DOWN)][0]["pane"], "w3")
+
+    def test_board_sorts_by_status_and_flags_stale_tasks(self):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        agents = [
+            agent("boss", "idle", "coordinator"),
+            agent("a", "working") | {"name": "dev-1"},
+            agent("b", "idle") | {"name": "dev-2"},
+        ]
+        rows = [
+            ("1", "done", "Old", "", "", "boss", "2020-01-01 10:00"),
+            ("2", "done", "Shipped", "MR opened", "gone-1", "gone", now),
+            ("3", "doing", "Running", "testing", "dev-1", "boss", now),
+            ("4", "doing", "Stopped", "", "dev-2", "boss", now),
+            ("5", "doing", "Lost", "", "dev-9", "gone", now),
+            ("6", "needs-you", "Approve", "the commit", "dev-2", "boss", now),
+        ]
+        found = board([dict(zip(FIELDS, row)) for row in rows], agents, SPACES, 130)
+        text = "\n".join(line for _, line in found)
+        self.assertNotIn("Old", text)
+        order = [text.index(word) for word in ("NEEDS YOU (1)", "Approve", "DOING (3)", "DONE", "Shipped")]
+        self.assertEqual(order, sorted(order))
+        lines = {line.split()[0]: (node, line) for node, line in found if node}
+        self.assertNotIn("⚠", lines["Running"][1])
+        self.assertIn("⚠ dev-2 idle", lines["Stopped"][1])
+        self.assertIn("⚠ dev-9 gone", lines["Lost"][1])
+        self.assertIn("no coordinator", lines["Lost"][1])
+        agents[0]["agent_status"] = "working"
+        busy = "\n".join(line for _, line in board([dict(zip(FIELDS, rows[3]))], agents, SPACES, 130))
+        self.assertNotIn("⚠", busy)
+        self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", None, None])
+        self.assertTrue(all(len(line) <= 130 for _, line in found))
 
     def test_summary_counts_waiting_and_is_empty_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]

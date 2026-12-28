@@ -1,17 +1,25 @@
-"""Popup showing each coordinator, its workers and every other agent by workspace."""
+"""Popup showing the coordinator's task list, and each coordinator, its workers and every other agent."""
 
 import curses
 import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from itertools import groupby
+from pathlib import Path
 
 WAITING = ("blocked", "done")  # also the display order
 MARKS = {"blocked": "●", "done": "✓", "working": "…"}
 COLORS = {"blocked": curses.COLOR_RED, "done": curses.COLOR_GREEN, "working": curses.COLOR_YELLOW}
 HEAVY = str.maketrans("┌┐└┘─│┬", "┏┓┗┛━┃┳")
 BOX, GAP, GUTTER = 30, 2, 2
+VIEWS = ("tasks", "diagram", "tree")
+# The coordinator skill's task.py writes this table.
+TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
+FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated")
+SECTIONS = {"needs-you": "NEEDS YOU", "doing": "DOING", "todo": "TO DO", "done": "DONE, LAST 7 DAYS"}
+TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
 UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
 LINES = dict(zip(range(1, 16), "╵╷│╴┘┐┤╶└┌├─┴┬┼"))
 
@@ -49,6 +57,41 @@ def groups(agents, workspaces):
         (owner[1] if node["link"] and owner else others).append(node)
     others.sort(key=lambda node: (node["space"], WAITING.index(node["status"]) if node["status"] in WAITING else len(WAITING)))
     return teams, others
+
+
+def read_tasks():
+    if not TASKS.exists():
+        return []
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in TASKS.read_text().splitlines()]
+    return [dict(zip(FIELDS, row)) for row in rows if len(row) == len(FIELDS) and row[1] in SECTIONS]
+
+
+def board(tasks, agents, workspaces, width):
+    """Return (node or None, text) rows for the task list, warning where a task and its worker disagree."""
+    labels = {space["workspace_id"]: space["label"] for space in workspaces}
+    workers = {agent["name"]: agent for agent in agents if agent.get("name")}
+    panes = {agent["pane_id"]: agent for agent in agents}
+    week = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
+    title = max(min(width // 3, 48), 16)
+    rows = []
+    for status, heading in SECTIONS.items():
+        found = [task for task in tasks if task["status"] == status and (status != "done" or task["updated"] >= week)]
+        if not found:
+            continue
+        rows += [(None, "")] if rows else []
+        rows.append((None, f"{heading} ({len(found)})"))
+        for task in sorted(found, key=lambda task: task["updated"], reverse=True):
+            worker, boss = workers.get(task["worker"]), panes.get(task["coordinator"])
+            state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
+            handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
+            stale = status == "doing" and state not in ("working", "unknown") and not handled
+            space = labels.get(boss["workspace_id"], "?") if boss else "no coordinator" if status != "done" else ""
+            last = task["updated"] if status == "done" else f"⚠ {task['worker']} {state}".replace("  ", " ") if stale else task["worker"]
+            note = max(width - title - 48, 10)
+            text = f"  {task['task'][:title]:<{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
+            pane = (worker or boss or {}).get("pane_id")
+            rows.append(({"key": f"task {task['id']}", "pane": pane, "status": "blocked" if stale else TASK_COLORS.get(status, "")}, text))
+    return rows or [(None, "No tasks yet. The coordinator adds one when you give it work.")]
 
 
 def tree(teams, others):
@@ -165,24 +208,26 @@ def main(screen):
         curses.init_pair(pair, color, -1)
         colors[status] = curses.color_pair(pair)
     screen.timeout(2000)  # reload every 2s while no key is pressed
-    selected, as_diagram = None, True
+    selected, view = None, VIEWS[0]
     while True:
         height, width = screen.getmaxyx()
         try:
             agents = herdr("agent", "list")["agents"]
-            found = groups(agents, herdr("workspace", "list")["workspaces"])
-            footer = f"tab: {'tree' if as_diagram else 'diagram'} · arrows: move · enter: jump · q: close"
+            workspaces = herdr("workspace", "list")["workspaces"]
+            found, tasks = groups(agents, workspaces), read_tasks()
+            footer = f"tab: {VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]} · arrows: move · enter: jump · q: close"
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-            found, footer = ([], []), f"herdr failed: {error}"
+            agents, workspaces, found, tasks, footer = [], [], ([], []), [], f"herdr failed: {error}"
 
+        as_diagram = view == "diagram"
         if as_diagram:
             texts, boxes = diagram(*found, width - 1)
         else:
-            rows = tree(*found)
+            rows = board(tasks, agents, workspaces, width - 2) if view == "tasks" else tree(*found)
             texts = [(y, 0, line) for y, (_, line) in enumerate(rows)]
             boxes = [(node, y, 0) for y, (node, _) in enumerate(rows) if node]
-        panes = [node["pane"] for node, _, _ in boxes]
-        index = panes.index(selected) if selected in panes else 0
+        keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
+        index = keys.index(selected) if selected in keys else 0
 
         visible = max(height - 1, 1)
         span = 4 if as_diagram else 1  # lines per entry
@@ -205,7 +250,7 @@ def main(screen):
                         text = text.translate(HEAVY)
                         attr |= curses.A_BOLD if as_diagram else curses.A_REVERSE
             screen.addnstr(y - top + above, x + left, text, width - 1 - x - left, attr)
-        if not boxes:
+        if not texts:
             screen.addnstr(0, 0, "Nothing waiting on you", width - 1)
         screen.addnstr(height - 1, 0, footer, width - 1, curses.A_DIM)
 
@@ -213,15 +258,16 @@ def main(screen):
         if key in (ord("q"), 27):
             return
         if key in (ord("\t"), ord("v")):
-            as_diagram = not as_diagram
-        if not panes:
+            view = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]
+        if not keys:
             continue
         if key in (ord("h"), ord("j"), ord("k"), ord("l"), curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_UP, curses.KEY_RIGHT):
             index = move(boxes, index, key)
-        selected = panes[index]
-        if key in (ord("\n"), curses.KEY_ENTER):
+        selected = keys[index]
+        pane = boxes[index][0]["pane"]
+        if key in (ord("\n"), curses.KEY_ENTER) and pane:
             try:
-                herdr("agent", "focus", selected)
+                herdr("agent", "focus", pane)
                 return
             except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                 selected = None  # the agent is gone; the next reload drops it
