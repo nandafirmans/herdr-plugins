@@ -37,6 +37,7 @@ class TasksTest(unittest.TestCase):
     def test_diagram_wraps_without_overlap_and_arrows_follow_rows(self):
         texts, boxes = diagram(*groups(AGENTS, SPACES), width=64)  # two boxes per row
         self.assertEqual(len(boxes), 8)
+        self.assertEqual(sum("developer" in text for _, _, text in texts), 4)  # one top border per worker
         taken = [(y, x + i) for y, x, text in texts for i in range(len(text))]
         self.assertTrue(all(x < 64 for _, x in taken))
         self.assertEqual(boxes[move(boxes, 0, curses.KEY_DOWN)][0]["pane"], "w0")

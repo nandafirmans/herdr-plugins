@@ -47,7 +47,7 @@ def tree(boss, workers, others):
     """Return (node or None, text) rows for the list view."""
 
     def row(prefix, node):
-        return node, f"{prefix}{node['space']:<12} {node['status']:<8} {node['title']}"
+        return node, f"{prefix}{node['space']:<12} {node['status']:<8} {node['link']:<16} {node['title']}"
 
     rows = [row("★ ", boss)] if boss else []
     rows += [row("  └ " if node is workers[-1] else "  ├ ", node) for node in workers]
@@ -77,11 +77,11 @@ def diagram(boss, workers, others, width):
 
     def box(node, y, x):
         boxes.append((node, y, x))
-        star = "★ " if node is boss else ""
+        role = f" {node['link'][:BOX - 6]} " if node["link"] else ""
         status = f"{MARKS.get(node['status'], '○')} {node['status']}"
         inner = BOX - 4
-        texts.append((y, x, f"┌{'─' * (BOX - 2)}┐"))
-        texts.append((y + 1, x, f"│ {(star + node['title'])[:inner]:<{inner}} │"))
+        texts.append((y, x, f"┌─{role:─<{BOX - 3}}┐"))
+        texts.append((y + 1, x, f"│ {node['title'][:inner]:<{inner}} │"))
         texts.append((y + 2, x, f"│ {f'{status} · ' + node['space']:<{inner}.{inner}} │"))
         texts.append((y + 3, x, f"└{'─' * (BOX - 2)}┘"))
 
