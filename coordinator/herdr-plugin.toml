@@ -2,13 +2,13 @@ id = "nanda.coordinator"
 name = "Coordinator"
 version = "0.1.0"
 min_herdr_version = "0.9.0"
-description = "Popup of agents waiting on you; Enter jumps to one"
+description = "Diagram or tree of the coordinator, its workers and agents waiting on you"
 platforms = ["linux", "macos"]
 
 [[panes]]
 id = "tasks"
 title = "Tasks"
 placement = "popup"
-width = "60%"
-height = "50%"
+width = "80%"
+height = "80%"
 command = ["python3", "tasks.py"]

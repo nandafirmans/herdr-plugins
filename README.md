@@ -1,0 +1,64 @@
+# herdr-plugins
+
+My [herdr](https://herdr.dev) plugins.
+
+| Plugin | What it does |
+|---|---|
+| [coordinator](coordinator) | Popup drawing the coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
+| [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title. |
+
+## Requirements
+
+- herdr 0.9.0 or newer
+- Python 3
+- Linux or macOS
+
+## Setup
+
+1. Clone and link the plugins. Linking uses the folder in place, so keep the clone.
+
+   ```bash
+   git clone https://github.com/nandafirmans/herdr-plugins.git ~/Development/herdr-plugins
+   herdr plugin link ~/Development/herdr-plugins/coordinator
+   herdr plugin link ~/Development/herdr-plugins/concise-tabs
+   ```
+
+2. Add the popup key to `~/.config/herdr/config.toml` (or to the file your config is generated from):
+
+   ```toml
+   [[keys.command]]
+   key = "prefix+t"
+   type = "shell"
+   command = "herdr plugin pane open --plugin nanda.coordinator --entrypoint tasks"
+   description = "open tasks popup"
+   ```
+
+3. Optional: show the count in the tab bar. Add this entry to `tab_bar_right` under `[ui]`, and change the path if you cloned elsewhere:
+
+   ```toml
+   [ui]
+   tab_bar_right = [
+     { type = "command", command = 'python3 "$HOME/Development/herdr-plugins/coordinator/tasks.py" --summary 2>/dev/null || true', interval_seconds = 5, timeout_seconds = 2 },
+   ]
+   ```
+
+4. Reload:
+
+   ```bash
+   herdr server reload-config
+   ```
+
+## Use
+
+**coordinator:** press the prefix, then `t`. `Tab` switches between the diagram and the tree. Move with the arrows or `h`/`j`/`k`/`l`, jump with Enter, close with `q` or Esc. The tab bar count is hidden when nothing is waiting.
+
+The coordinator and workers are told apart by a `link` pane label (`★ coordinator`, `↳ coordinator`), which the [coordinator skill](https://github.com/nandafirmans/skills) sets.
+
+**concise-tabs:** runs on its own when an agent's status changes. Tabs you named yourself are left alone.
+
+## Tests
+
+```bash
+(cd coordinator && python3 test_tasks.py)
+(cd concise-tabs && python3 test_concise_tabs.py)
+```
