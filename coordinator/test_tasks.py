@@ -2,7 +2,7 @@ import curses
 import unittest
 from datetime import datetime
 
-from tasks import FIELDS, board, detail, diagram, groups, message, move, summary, tree
+from tasks import FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -76,18 +76,19 @@ class TasksTest(unittest.TestCase):
             ("5", "doing", "Lost", "", "dev-9", "gone", now),
             ("6", "needs-you", "Approve", "the commit", "dev-2", "boss", now),
         ]
-        found = board([dict(zip(FIELDS, row)) for row in rows], agents, SPACES, 130)
+        found = board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows], agents, SPACES, 130)
         text = "\n".join(line for _, line in found)
         self.assertNotIn("Old", text)
         order = [text.index(word) for word in ("NEEDS YOU (1)", "Approve", "DOING (3)", "DONE", "Shipped")]
         self.assertEqual(order, sorted(order))
-        lines = {line.split()[0]: (node, line) for node, line in found if node}
+        lines = {line.strip(f" {SPIN}").split()[0]: (node, line) for node, line in found if node}
         self.assertNotIn("⚠", lines["Running"][1])
         self.assertIn("⚠ dev-2 idle", lines["Stopped"][1])
+        self.assertEqual([line for _, line in found if SPIN[0] in line], [lines["Running"][1]])
         self.assertIn("⚠ dev-9 gone", lines["Lost"][1])
         self.assertIn("no coordinator", lines["Lost"][1])
         agents[0]["agent_status"] = "working"
-        busy = "\n".join(line for _, line in board([dict(zip(FIELDS, rows[3]))], agents, SPACES, 130))
+        busy = "\n".join(line for _, line in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, rows[3]))], agents, SPACES, 130))
         self.assertNotIn("⚠", busy)
         self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", None, None])
         self.assertEqual((lines["Approve"][0]["pane"], lines["Approve"][0]["place"]), ("boss", "coordinator"))
@@ -95,14 +96,21 @@ class TasksTest(unittest.TestCase):
 
     def test_detail_shows_the_whole_task(self):
         note = "push the merges, " * 12 + "then close the ticket"
-        row = ("7", "needs-you", "A title far longer than its column " * 3, note, "dev-1", "gone", "2026-12-28 17:10")
+        row = ("7", "needs-you", "A title far longer than its column " * 3, note, "dev-1", "boss", "2026-12-28 17:10", "Done: x<br><br>Need: y", "Merge it<br>Wait")
         node = next(node for node, _ in board([dict(zip(FIELDS, row))], [], SPACES, 100) if node)
+        self.assertEqual(node["options"], [])  # nobody to send an answer to
+        boss = agent("boss", "idle", "coordinator")
+        node = next(node for node, _ in board([dict(zip(FIELDS, row))], [boss], SPACES, 100) if node)
         lines = detail(node, 60)
         self.assertTrue(all(len(line) <= 60 for line in lines))
         text = " ".join(" ".join(lines).split())
         self.assertIn(note, text)
         self.assertIn(row[2].strip(), text)
         self.assertIn("Worker dev-1 (gone)", text)
+        self.assertEqual(lines[-3:], ["Done: x", "", "Need: y"])
+        answers, first, last = choices(node, 1, 60)
+        self.assertEqual(answers[1:], ["Your answer:", "  1. Merge it", "❯ 2. Wait", "  3. Type my own answer"])
+        self.assertEqual(answers[first:last], ["❯ 2. Wait"])
         sent = message(node, "yes, push them")
         self.assertTrue(sent.startswith("My reply on task 7. Copied from the task list"))
         self.assertIn(note, sent)
