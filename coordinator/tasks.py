@@ -1,4 +1,4 @@
-"""Popup showing the coordinator, its workers and every other agent by workspace."""
+"""Popup showing each coordinator, its workers and every other agent by workspace."""
 
 import curses
 import json
@@ -23,41 +23,51 @@ def herdr(*args):
 
 
 def groups(agents, workspaces):
-    """Return (coordinator or None, its workers, other agents by workspace, waiting ones first)."""
+    """Return ((coordinator, its workers) pairs, other agents by workspace, waiting ones first)."""
     labels = {space["workspace_id"]: space["label"] for space in workspaces}
     nodes = [
         {
             "pane": agent["pane_id"],
             "status": agent["agent_status"],
+            "workspace": agent["workspace_id"],
             "space": labels.get(agent["workspace_id"], "?"),
             "title": agent.get("terminal_title_stripped") or agent.get("name") or agent["agent"],
             "link": agent.get("tokens", {}).get("link", ""),
+            "boss": agent.get("tokens", {}).get("boss", ""),
         }
         for agent in agents
     ]
-    # shortcut: the label does not say which coordinator owns a worker, so the first one gets them all.
-    boss = next((node for node in nodes if node["link"].endswith("coordinator")), None)
-    workers = [node for node in nodes if boss and node["link"] and not node["link"].endswith("coordinator")]
-    others = [node for node in nodes if node is not boss and node not in workers]
+    teams = [(node, []) for node in nodes if node["link"].endswith("coordinator")]
+    others = []
+    for node in nodes:
+        if node["link"].endswith("coordinator"):
+            continue
+        # A worker names its coordinator's pane; without a live one, it goes to the only coordinator or its workspace's.
+        owner = next((team for team in teams if team[0]["pane"] == node["boss"]), None)
+        near = [team for team in teams if team[0]["workspace"] == node["workspace"]] if len(teams) > 1 else teams
+        owner = owner or (near[0] if near else None)
+        (owner[1] if node["link"] and owner else others).append(node)
     others.sort(key=lambda node: (node["space"], WAITING.index(node["status"]) if node["status"] in WAITING else len(WAITING)))
-    return boss, workers, others
+    return teams, others
 
 
-def tree(boss, workers, others):
+def tree(teams, others):
     """Return (node or None, text) rows for the list view."""
 
     def row(prefix, node):
         return node, f"{prefix}{node['space']:<12} {node['status']:<8} {node['link']:<16} {node['title']}"
 
-    rows = [row("★ ", boss)] if boss else []
-    rows += [row("  └ " if node is workers[-1] else "  ├ ", node) for node in workers]
+    rows = []
+    for boss, workers in teams:
+        rows.append(row("★ ", boss))
+        rows += [row("  └ " if node is workers[-1] else "  ├ ", node) for node in workers]
     for space, nodes in groupby(others, key=lambda node: node["space"]):
         rows.append((None, space))
         rows += [row("  ", node) for node in nodes]
     return rows
 
 
-def diagram(boss, workers, others, width):
+def diagram(teams, others, width):
     """Return (texts as (y, x, text), boxes as (node, y, x)) for the box view."""
     columns = max((width - GUTTER + GAP) // (BOX + GAP), 1)
     texts, boxes, cells = [], [], {}
@@ -89,13 +99,15 @@ def diagram(boss, workers, others, width):
         return [(node, y + i // columns * height, GUTTER + i % columns * (BOX + GAP)) for i, node in enumerate(nodes)]
 
     bottom = 0
-    if boss:
+    stems = set()  # where the line out of a coordinator's box starts, on its bottom border
+    for boss, workers in teams:
+        start = bottom + 1 if bottom else 0
         used = min(len(workers), columns) or 1
         boss_x = GUTTER + (used * (BOX + GAP) - GAP - BOX) // 2
-        box(boss, 0, boss_x)
-        bottom = 4
+        box(boss, start, boss_x)
+        bottom = start + 4
         middle = boss_x + BOX // 2
-        placed = grid(workers, 6, 6)  # two connector lines above each row of workers
+        placed = grid(workers, start + 6, 6)  # two connector lines above each row of workers
         rows = sorted({y for _, y, _ in placed})
         for y in rows:
             bar = y - 2
@@ -106,7 +118,8 @@ def diagram(boss, workers, others, width):
                 down(x, bar, y - 1)
                 connect(y - 1, x, DOWN)  # reach the box below
         if rows:
-            down(middle, 3, rows[0] - 2)
+            stems.add((start + 3, middle))
+            down(middle, start + 3, rows[0] - 2)
             down(0, rows[0] - 2, rows[-1] - 2)
             for node, y, x in placed:
                 box(node, y, x)
@@ -117,8 +130,7 @@ def diagram(boss, workers, others, width):
         for node, y, x in grid(list(nodes), bottom + 1, 4):
             box(node, y, x)
             bottom = y + 4
-    # The line out of the coordinator's box starts on its bottom border.
-    texts += [(y, x, "┬" if y == 3 else LINES[bits]) for (y, x), bits in cells.items()]
+    texts += [(y, x, "┬" if (y, x) in stems else LINES[bits]) for (y, x), bits in cells.items()]
     return texts, boxes
 
 
@@ -161,7 +173,7 @@ def main(screen):
             found = groups(agents, herdr("workspace", "list")["workspaces"])
             footer = f"tab: {'tree' if as_diagram else 'diagram'} · arrows: move · enter: jump · q: close"
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-            found, footer = (None, [], []), f"herdr failed: {error}"
+            found, footer = ([], []), f"herdr failed: {error}"
 
         if as_diagram:
             texts, boxes = diagram(*found, width - 1)

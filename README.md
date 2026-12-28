@@ -4,7 +4,7 @@ My [herdr](https://herdr.dev) plugins.
 
 | Plugin | What it does |
 |---|---|
-| [coordinator](coordinator) | Popup drawing the coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
+| [coordinator](coordinator) | Popup drawing each coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
 | [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title. |
 
 ## Requirements
@@ -52,7 +52,7 @@ My [herdr](https://herdr.dev) plugins.
 
 **coordinator:** press the prefix, then `t`. `Tab` switches between the diagram and the tree. Move with the arrows or `h`/`j`/`k`/`l`, jump with Enter, close with `q` or Esc. The tab bar count is hidden when nothing is waiting.
 
-The coordinator and workers are told apart by a `link` pane label (`coordinator` for the lead, any other value for a worker), which the [coordinator skill](https://github.com/nandafirmans/skills) sets.
+The coordinator and workers are told apart by a `link` pane label (`coordinator` for the lead, any other value for a worker), which the [coordinator skill](https://github.com/nandafirmans/skills) sets. With several coordinators, a worker's `boss` label holds its coordinator's pane ID; a worker without one goes to the coordinator in its workspace.
 
 **concise-tabs:** runs on its own when an agent's status changes. Tabs you named yourself are left alone.
 

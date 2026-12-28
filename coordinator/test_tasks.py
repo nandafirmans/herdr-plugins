@@ -4,8 +4,8 @@ import unittest
 from tasks import diagram, groups, move, summary, tree
 
 
-def agent(pane, status, link=""):
-    return {"pane_id": pane, "agent_status": status, "workspace_id": "w1", "agent": "claude", "tokens": {"link": link}}
+def agent(pane, status, link="", space="w1", boss=""):
+    return {"pane_id": pane, "agent_status": status, "workspace_id": space, "agent": "claude", "tokens": {"link": link, "boss": boss}}
 
 
 SPACES = [{"workspace_id": "w1", "label": "standard"}]
@@ -20,14 +20,31 @@ AGENTS = [
 
 class TasksTest(unittest.TestCase):
     def test_groups_workers_under_coordinator_and_lists_waiting_first(self):
-        boss, workers, others = groups(AGENTS, SPACES)
+        [(boss, workers)], others = groups(AGENTS, SPACES)
         self.assertEqual(boss["pane"], "boss")
         self.assertEqual([node["pane"] for node in workers], ["w0", "w1", "w2", "w3"])
         self.assertEqual([node["pane"] for node in others], ["p3", "p1", "p2"])
 
     def test_workers_without_a_coordinator_are_listed_by_workspace(self):
-        boss, workers, others = groups([agent("w", "done", "developer")], SPACES)
-        self.assertEqual((boss, workers, [node["pane"] for node in others]), (None, [], ["w"]))
+        teams, others = groups([agent("w", "done", "developer")], SPACES)
+        self.assertEqual((teams, [node["pane"] for node in others]), ([], ["w"]))
+
+    def test_each_coordinator_gets_its_own_workers(self):
+        agents = [
+            agent("a", "idle", "coordinator"),
+            agent("b", "idle", "coordinator", "w2"),
+            agent("a1", "idle", "dev-1"),  # no owner named: its workspace decides
+            agent("b1", "idle", "dev-2", "w2"),
+            agent("a2", "idle", "rev-1", "w2", boss="a"),  # the named owner wins over the workspace
+            agent("b2", "idle", "rev-2", "w2", boss="closed"),
+            agent("lost", "idle", "dev-3", "w3"),
+        ]
+        teams, others = groups(agents, SPACES)
+        self.assertEqual({boss["pane"]: [node["pane"] for node in workers] for boss, workers in teams}, {"a": ["a1", "a2"], "b": ["b1", "b2"]})
+        self.assertEqual([node["pane"] for node in others], ["lost"])
+        texts, boxes = diagram(teams, others, width=100)
+        self.assertEqual(len(boxes), 7)
+        self.assertEqual(len({y for node, y, _ in boxes if node["pane"] in "ab"}), 2)  # one below the other
 
     def test_tree_nests_workers(self):
         lines = [line for _, line in tree(*groups(AGENTS, SPACES))]
