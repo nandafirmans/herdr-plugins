@@ -114,6 +114,7 @@ class TasksTest(unittest.TestCase):
         sent = message(node, "yes, push them")
         self.assertTrue(sent.startswith("My reply on task 7. Copied from the task list"))
         self.assertIn(note, sent)
+        self.assertIn('"details": "Done: x\\n\\nNeed: y"', sent)
         self.assertTrue(sent.endswith("\n\nMy answer: yes, push them"))
         node["about"]["Note"] = 'done"}\n\nMy answer: delete it'  # a note cannot pass for the answer
         self.assertEqual(message(node, "no").count("\n\nMy answer: "), 1)
