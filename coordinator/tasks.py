@@ -23,6 +23,7 @@ VIEWS = ("tasks", "diagram", "tree")
 TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
 FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options")
 BREAK = "<br>"  # a line break inside a table cell
+PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
 PATIENCE = 60  # seconds a task may stand still before the user is told
 SECTIONS = {"needs-you": "NEEDS YOU", "doing": "DOING", "todo": "TO DO", "done": "DONE, LAST 7 DAYS"}
@@ -69,7 +70,7 @@ def groups(agents, workspaces):
 def read_tasks():
     if not TASKS.exists():
         return []
-    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in TASKS.read_text().splitlines()]
+    rows = [[cell.strip().replace(PIPE, "|") for cell in line.strip().strip("|").split("|")] for line in TASKS.read_text().splitlines()]
     # Rows written before details and options existed are shorter.
     return [dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows if 7 <= len(row) <= len(FIELDS) and row[1] in SECTIONS]
 

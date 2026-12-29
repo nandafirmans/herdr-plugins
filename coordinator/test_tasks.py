@@ -134,6 +134,12 @@ class TasksTest(unittest.TestCase):
         kept = relabel([agent("a", "idle", "dev-7")], tasks)
         self.assertEqual(kept[0]["tokens"]["link"], "dev-7")
 
+    def test_a_pipe_in_a_task_is_shown_as_written(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(popup, "TASKS", Path(folder) / "tasks.md"):
+            popup.TASKS.write_text("| 1 | doing | T-1 &#124; Fix | n | dev-1 | a | 2026-12-28 17:10 | run a &#124; b | Ship &#124; it<br>Wait |\n")
+            [task] = popup.read_tasks()
+        self.assertEqual((task["task"], task["details"], task["options"]), ("T-1 | Fix", "run a | b", "Ship | it<br>Wait"))
+
     def test_a_task_standing_still_is_told_once(self):
         task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "doing", "worker": "dev-1", "coordinator": "boss"}
         boss, idle, busy = agent("boss", "idle"), agent("a", "idle") | {"name": "dev-1"}, agent("a", "working") | {"name": "dev-1"}
