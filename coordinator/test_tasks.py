@@ -125,18 +125,22 @@ class TasksTest(unittest.TestCase):
             ("4", "doing", "Stopped", "", "dev-2", "boss", now),
             ("5", "doing", "Lost", "", "dev-9", "gone", now),
             ("6", "needs-you", "Approve", "the commit", "dev-2", "boss", now),
+            ("7", "todo", "Later", "", "", "boss", now),
+            ("8", "queued", "Waiting", "waits for a reviewer", "dev-2", "boss", now),
         ]
         found = board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows], agents, SPACES, 130)
         found = [(node, "".join(part for _, part in line)) for node, line in found]
         text = "\n".join(line for _, line in found)
         self.assertNotIn("Old", text)
-        order = [text.index(word) for word in ("Needs you  1", "Approve", "In progress  3", "Done", "Shipped")]
+        order = [text.index(word) for word in ("Needs you  1", "Approve", "In progress  3", "Queued  1", "Waiting", "To do  1", "Later", "Done", "Shipped")]
         self.assertEqual(order, sorted(order))
         lines = {line.strip(f" {SPIN}\uf071").split()[1]: (node, line) for node, line in found if node}
         self.assertNotIn("\uf071", lines["Running"][1])
         self.assertIn("dev-2 idle", lines["Stopped"][1])
         self.assertTrue(lines["Stopped"][1].startswith("\uf071"))
         self.assertEqual([line for _, line in found if SPIN[0] in line], [lines["Running"][1]])
+        self.assertNotIn("\uf071", lines["Waiting"][1])  # its developer is idle, and that is fine
+        self.assertEqual(lines["Waiting"][0]["place"], "coordinator")
         self.assertIn("dev-9 gone", lines["Lost"][1])
         self.assertIn("no coordinator", lines["Lost"][1])
         agents[0]["agent_status"] = "working"
@@ -262,6 +266,23 @@ class TasksTest(unittest.TestCase):
             calls = [call.args for call in herdr.call_args_list if call.args[1] == "report-metadata"]
             self.assertEqual(len(calls), writes)
         self.assertEqual(relabel(bare, [task])[1]["tokens"], {"link": "\uf121  dev-1", "boss": "a"})
+
+    def test_a_task_with_two_workers_follows_the_one_at_work(self):
+        task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "doing", "task": "Fix", "worker": "dev-1, rev-1", "coordinator": "boss"}
+        boss = agent("boss", "idle", "coordinator")
+
+        def states(dev, rev):
+            found = [agent(pane, state) | {"name": name} for pane, state, name in (("a", dev, "dev-1"), ("b", rev, "rev-1")) if state]
+            worker, _, state, still = popup.progress(task, [boss, *found])
+            return worker and worker["name"], state, still
+
+        self.assertEqual(states("idle", "working"), ("rev-1", "working", False))
+        self.assertEqual(states("working", "idle"), ("dev-1", "working", False))
+        self.assertEqual(states("idle", "blocked"), ("rev-1", "blocked", True))
+        self.assertEqual(states("idle", None), ("dev-1", "idle", True))
+        self.assertEqual(states(None, None), (None, "gone", True))
+        labelled = relabel([boss, agent("a", "idle") | {"name": "dev-1"}, agent("b", "idle") | {"name": "rev-1"}], [task])
+        self.assertEqual([found["tokens"].get("boss") for found in labelled[1:]], ["boss", "boss"])
 
     def test_a_task_standing_still_is_told_once(self):
         task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "doing", "worker": "dev-1", "coordinator": "boss"}

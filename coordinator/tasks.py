@@ -31,7 +31,7 @@ BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
 ICONS = {"dev": "\uf121", "rev": "\uf06e"}  # by worker name; the skill uses the same ones
-STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "todo": "\uf10c", "done": "\uf058"}  # question, spinner, circle, check
+STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "queued": "\uf254", "todo": "\uf10c", "done": "\uf058"}  # question, spinner, hourglass, circle, check
 WARN, BOSS, CLOCK, ANSWER, TALK, PERSON, PLAY = "\uf071", "\uf0e8", "\uf017", "\uf112", "\uf086", "\uf007", "\uf04b"
 # What each part of the details is about: goal, check, flask, play, arrow, question, pencil, file, list, branch, server, circle.
 PART_ICONS = {"for": "\uf140", "done": "\uf00c", "checked": "\uf0c3", "tests": "\uf0c3", "now": "\uf04b", "state": "\uf04b", "next": "\uf061", "needed": "\uf059", "changed": "\uf040", "files": "\uf15b", "summary": "\uf03a", "if": "\uf126", "on": "\uf233", "open": "\uf10c"}
@@ -43,7 +43,7 @@ LIMIT = re.compile(r"^\W*(?:Error: )?(?:Codex error event: )?(?:You(?:'ve|’ve|
 RESET = re.compile(r"\b(resets|try again) (.+?)\.?$", re.I)
 URL = re.compile(r"https?://[^\s<>\"'`]*[^\s<>\"'`.,;:!?)\]]")  # without the punctuation after it
 PATIENCE = 60  # seconds a task may stand still before the user is told
-SECTIONS = {"needs-you": "Needs you", "doing": "In progress", "todo": "To do", "done": "Done, last 7 days"}
+SECTIONS = {"needs-you": "Needs you", "doing": "In progress", "queued": "Queued", "todo": "To do", "done": "Done, last 7 days"}
 TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
 UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
 LINES = dict(zip(range(1, 16), "╵╷│╴┘┐┤╶└┌├─┴┬┼"))
@@ -131,10 +131,15 @@ def read_tasks():
     return [dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows if 7 <= len(row) <= len(FIELDS) and row[1] in SECTIONS]
 
 
+def names(task):
+    """Return the workers on a task: a developer stays on it while a reviewer has it, as "dev-1, rev-1"."""
+    return re.findall(r"[^\s,]+", task["worker"])
+
+
 def relabel(agents, tasks):
     """Fill in missing coordinator and worker labels from the task list: Herdr forgets them when it restarts."""
     bosses = {task["coordinator"] for task in tasks if task["status"] != "done"}
-    owners = {task["worker"]: task["coordinator"] for task in sorted(tasks, key=lambda task: task["updated"]) if task["worker"]}
+    owners = {name: task["coordinator"] for task in sorted(tasks, key=lambda task: task["updated"]) for name in names(task)}
     found = []
     for agent in agents:
         tokens = agent.get("tokens") or {}
@@ -149,8 +154,11 @@ def relabel(agents, tasks):
 
 
 def progress(task, agents):
-    """Return (worker or None, coordinator or None, the worker's state, whether a task in progress stands still)."""
-    worker = next((agent for agent in agents if task["worker"] and agent.get("name") == task["worker"]), None)
+    """Return (worker or None, coordinator or None, the worker's state, whether a task in progress stands still).
+
+    Of several workers it is the one at work, or else the last one named that is still there."""
+    found = [agent for name in names(task) for agent in agents if agent.get("name") == name]
+    worker = next((agent for agent in found if agent["agent_status"] == "working"), found[-1] if found else None)
     boss = next((agent for agent in agents if agent["pane_id"] == task["coordinator"]), None)
     state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
     handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
@@ -205,13 +213,13 @@ def limit(screen):
 
 
 def limits(tasks, agents):
-    """Return {worker name: its usage limit} for the workers whose task stands still because of one."""
+    """Return {worker as the task names it: its usage limit} for the tasks standing still because of one."""
     found = {}
     for task in tasks:
         worker, _, _, still = progress(task, agents)
         if still and worker:
             try:
-                found[worker["name"]] = limit(run("agent", "read", worker["pane_id"], "--source", "recent-unwrapped", "--lines", "40"))
+                found[task["worker"]] = limit(run("agent", "read", worker["pane_id"], "--source", "recent-unwrapped", "--lines", "40"))
             except (OSError, subprocess.SubprocessError):
                 pass  # it closed just now
     return {name: text for name, text in found.items() if text}
@@ -263,7 +271,8 @@ def board(tasks, agents, workspaces, width, out={}):
         options = [option for option in task["options"].split(BREAK) if option] if boss else []
         node = {"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": "blocked" if stale else TASK_COLORS.get(status, ""), "icon": WARN if stale else STATUS_ICONS[status], "stale": stale, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options, "log": task["log"]}
         ticket = TICKET.fullmatch(task["task"])
-        who = f"{ICONS.get(task['worker'].split('-')[0], PERSON)}  {task['worker']}" if task["worker"] else ""
+        shown = worker["name"] if worker and status == "doing" else task["worker"]
+        who = f"{ICONS.get(shown.split('-')[0], PERSON)}  {shown}" if shown else ""
         if stale:
             who = f"{who} {state.split(',')[0]}".strip()
         elif status == "done":
