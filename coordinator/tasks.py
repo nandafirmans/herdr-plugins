@@ -4,10 +4,12 @@ import curses
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta
 from itertools import groupby
 from pathlib import Path
@@ -26,17 +28,30 @@ BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
 ICONS = {"dev": "\uf121", "rev": "\uf06e"}  # by worker name; the skill uses the same ones
+STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "todo": "\uf10c", "done": "\uf058"}  # question, spinner, circle, check
+WARN, BOSS, CLOCK, ANSWER, TALK, PERSON, PLAY = "\uf071", "\uf0e8", "\uf017", "\uf112", "\uf086", "\uf007", "\uf04b"
+# What each part of the details is about: goal, check, flask, play, arrow, question, pencil, file, list, branch, server, circle.
+PART_ICONS = {"for": "\uf140", "done": "\uf00c", "checked": "\uf0c3", "tests": "\uf0c3", "now": "\uf04b", "state": "\uf04b", "next": "\uf061", "needed": "\uf059", "changed": "\uf040", "files": "\uf15b", "summary": "\uf03a", "if": "\uf126", "on": "\uf233", "open": "\uf10c"}
+PART = re.compile(r"([A-Z][\w' -]{1,17}): +(.+)")
+TICKET = re.compile(r"([A-Z]{2,}-[\d-]*\d) +(.+)")
+# How Claude Code, Codex and OMP say that a plan has run out, at the start of a line, and when it comes back.
+LIMIT = re.compile(r"^\W*(?:Error: )?(?:Codex error event: )?(?:You(?:'ve|’ve| have) hit your .*\blimit|You(?:'re|’re| are) out of (?:extra )?usage|(?:The )?usage limit (?:has been )?reached)", re.I)
+RESET = re.compile(r"\b(resets|try again) (.+?)\.?$", re.I)
 PATIENCE = 60  # seconds a task may stand still before the user is told
-SECTIONS = {"needs-you": "NEEDS YOU", "doing": "DOING", "todo": "TO DO", "done": "DONE, LAST 7 DAYS"}
+SECTIONS = {"needs-you": "Needs you", "doing": "In progress", "todo": "To do", "done": "Done, last 7 days"}
 TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
 UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
 LINES = dict(zip(range(1, 16), "╵╷│╴┘┐┤╶└┌├─┴┬┼"))
 
 
-def herdr(*args):
+def run(*args):
     command = [os.environ.get("HERDR_BIN_PATH", "herdr"), *args]
-    result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=10)
-    return json.loads(result.stdout)["result"] if result.stdout.strip() else {}
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=10).stdout
+
+
+def herdr(*args):
+    output = run(*args)
+    return json.loads(output)["result"] if output.strip() else {}
 
 
 def groups(agents, workspaces):
@@ -85,9 +100,9 @@ def relabel(agents, tasks):
         tokens = agent.get("tokens") or {}
         if not tokens.get("link"):
             if agent["pane_id"] in bosses:
-                tokens = tokens | {"link": "\uf0e8  coordinator"}
+                tokens = tokens | {"link": f"{BOSS}  coordinator"}
             elif agent.get("name") in owners:
-                icon = ICONS.get(agent["name"].split("-")[0], "\uf007")
+                icon = ICONS.get(agent["name"].split("-")[0], PERSON)
                 tokens = tokens | {"link": f"{icon}  {agent['name']}", "boss": owners[agent["name"]]}
         found.append(agent | {"tokens": tokens})
     return found
@@ -99,7 +114,67 @@ def progress(task, agents):
     boss = next((agent for agent in agents if agent["pane_id"] == task["coordinator"]), None)
     state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
     handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
-    return worker, boss, state, task["status"] == "doing" and state not in ("working", "unknown") and not handled
+    return worker, boss, state, task["status"] == "doing" and not task.get("answered") and state not in ("working", "unknown") and not handled
+
+
+def question(task):
+    """Return what identifies one asking of a question: the coordinator logs a line each time it asks or replies."""
+    replies = sum(entry[17:].startswith("Coordinator: ") for entry in task["log"].split(BREAK))
+    return [*(task[field] for field in ("status", "note", "details", "options")), replies]
+
+
+def answers():
+    try:
+        return json.loads(TASKS.with_name("answers.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(number, note, answer, now):
+    """Note that the user answered this question, for the time until the coordinator updates the task."""
+    tasks = {task["id"]: task for task in read_tasks()}
+    known = {key: entry for key, entry in answers().items() if key in tasks and entry["question"] == question(tasks[key])}
+    if number in known or number in tasks and tasks[number]["status"] == "needs-you" and tasks[number]["note"] == note:
+        known[number] = {"question": question(tasks[number]), "answer": answer, "at": now}
+    draft = TASKS.with_name("answers.tmp")
+    draft.write_text(json.dumps(known))
+    draft.replace(TASKS.with_name("answers.json"))
+
+
+def answered(tasks, agents, now):
+    """Show tasks whose question was just answered as in progress, unless their coordinator went idle without acting on it."""
+    known, found = answers(), []
+    for task in tasks:
+        entry = known.get(task["id"])
+        if entry and entry["question"] == question(task):
+            boss = progress(task, agents)[1]
+            if boss and (boss["agent_status"] == "working" or now - entry["at"] < PATIENCE):
+                task = task | {"status": "doing", "note": f"you answered: {entry['answer']}", "options": "", "answered": True}
+        found.append(task)
+    return found
+
+
+def limit(screen):
+    """Return "out of usage" and when it resets if the screen ends on a usage limit, else ""."""
+    lines = [line.strip() for line in screen.splitlines() if line.strip()][-12:]
+    for number, line in enumerate(lines):
+        if LIMIT.match(line) and not any(later[0] in "●⏺" for later in lines[number + 1:]):  # it went on after that
+            reset = RESET.search(line)
+            return f"out of usage, {reset[1].lower()} {reset[2]}" if reset else "out of usage"
+    return ""
+
+
+def limits(tasks, agents):
+    """Return {worker name: its usage limit} for the workers whose task stands still because of one."""
+    found = {}
+    for task in tasks:
+        worker, _, _, still = progress(task, agents)
+        if still and worker:
+            try:
+                found[worker["name"]] = limit(run("agent", "read", worker["pane_id"], "--source", "recent-unwrapped", "--lines", "40"))
+            except (OSError, subprocess.SubprocessError):
+                pass  # it closed just now
+    return {name: text for name, text in found.items() if text}
 
 
 def stalled(tasks, agents, now):
@@ -125,71 +200,177 @@ def stalled(tasks, agents, now):
     return [still[key] for key in late], [still[key] for key in news]
 
 
-def board(tasks, agents, workspaces, width):
-    """Return (node or None, text) rows for the task list, warning where a task and its worker disagree."""
+def fit(text, width):
+    """Return the text in exactly this width, with an ellipsis where it is cut."""
+    return f"{text:<{width}}" if len(text) <= width else text[:max(width - 1, 0)].rstrip().ljust(max(width - 1, 0)) + "…"[:width]
+
+
+def board(tasks, agents, workspaces, width, out={}):
+    """Return (node or None, spans) rows for the task list, warning where a task and its worker disagree."""
     labels = {space["workspace_id"]: space["label"] for space in workspaces}
     week = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
-    title = max(min(width // 3, 48), 16)
+    tasks = [task for task in tasks if task["status"] != "done" or task["updated"] >= week]
+    entries = []
+    for task in sorted(tasks, key=lambda task: task["updated"], reverse=True):
+        status = task["status"]
+        worker, boss, state, stale = progress(task, agents)
+        state = out.get(task["worker"], state) if stale else state
+        space = labels.get(boss["workspace_id"], "?") if boss else "no coordinator" if status != "done" else ""
+        # The user answers the coordinator; only a running task leads to its worker, to watch it.
+        target = (worker or boss) if status == "doing" and not task.get("answered") else (boss or worker)
+        pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
+        about = {"Status": SECTIONS[status].split(",")[0].lower(), "Note": task["note"], "Worker": task["worker"], "State": state, "Coordinator": space, "Updated": task["updated"]}
+        options = [option for option in task["options"].split(BREAK) if option] if boss else []
+        node = {"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": "blocked" if stale else TASK_COLORS.get(status, ""), "icon": WARN if stale else STATUS_ICONS[status], "stale": stale, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options, "log": task["log"]}
+        ticket = TICKET.fullmatch(task["task"])
+        who = f"{ICONS.get(task['worker'].split('-')[0], PERSON)}  {task['worker']}" if task["worker"] else ""
+        if stale:
+            who = f"{who} {state.split(',')[0]}".strip()
+        elif status == "done":
+            who = f"{CLOCK}  {clock(task['updated'])}"
+        entries.append((status, node, task["id"], ticket[2] if ticket else task["task"], task["note"], who, ticket[1] if ticket else "", space))
+    if not entries:
+        return [(None, [("", "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")])]
+
+    def longest(column):
+        return max(len(entry[column]) for entry in entries)
+
+    number, who_width = longest(2), min(longest(5), 26, width // 4)
+    ticket_width = longest(6) if width >= 110 else 0
+    space_width = min(longest(7), 14) if len({entry[7] for entry in entries} - {""}) > 1 or any(entry[7] == "no coordinator" for entry in entries) else 0
+    rest = width - number - sum(size + 2 for size in (who_width, ticket_width, space_width) if size) - 7
+    title = max(min(longest(3), rest * 45 // 100), 10)
+    note = max(min(longest(4), rest - title), 5)
     rows = []
     for status, heading in SECTIONS.items():
-        found = [task for task in tasks if task["status"] == status and (status != "done" or task["updated"] >= week)]
+        found = [entry for entry in entries if entry[0] == status]
         if not found:
             continue
-        rows += [(None, "")] if rows else []
-        rows.append((None, f"{heading} ({len(found)})"))
-        for task in sorted(found, key=lambda task: task["updated"], reverse=True):
-            worker, boss, state, stale = progress(task, agents)
-            space = labels.get(boss["workspace_id"], "?") if boss else "no coordinator" if status != "done" else ""
-            last = task["updated"] if status == "done" else f"⚠ {task['worker']} {state}".replace("  ", " ") if stale else task["worker"]
-            note = max(width - title - 48, 10)
-            mark = SPIN[0] if status == "doing" and not stale else " "
-            text = f"{mark} {task['id'] + '. ' + task['task']:<{title}.{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
-            # The user answers the coordinator; only a running task leads to its worker, to watch it.
-            target = (worker or boss) if status == "doing" else (boss or worker)
-            pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
-            color = "blocked" if stale else TASK_COLORS.get(status, "")
-            about = {"Status": heading.split(",")[0].lower(), "Note": task["note"], "Worker": f"{task['worker']} ({state})" if task["worker"] else "none"}
-            about |= {"Coordinator": space or "gone", "Updated": task["updated"]}
-            options = [option for option in task["options"].split(BREAK) if option] if boss else []
-            rows.append(({"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": color, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options, "log": task["log"]}, text))
-    return rows or [(None, "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")]
+        rows += [(None, [])] if rows else []
+        color = TASK_COLORS.get(status, "")
+        rows.append((None, [(color, f"{STATUS_ICONS[status].replace(SPIN[0], PLAY)}  "), ("bold", heading), ("dim", f"  {len(found)}")]))
+        for _, node, task_id, name, said, who, ticket, space in found:
+            active = status in ("needs-you", "doing")
+            mark = node["icon"] if status == "doing" else " "
+            spans = [(node["status"], f"{mark}  "), ("dim", f"{task_id:>{number}}  "), ("bold" if active else "", fit(name, title)), ("", "  ")]
+            spans.append(("blocked" if said.lower().startswith("overdue") else "" if active else "dim", fit(said, note)))
+            spans += [("blocked" if node["stale"] else "" if active else "dim", "  " + fit(who, who_width))] if who_width else []
+            spans += [("dim", "  " + fit(text, size)) for text, size in ((ticket, ticket_width), (space, space_width)) if size]
+            rows.append((node, spans))
+    return rows
+
+
+def hang(lead, text, width, style=""):
+    """Return lines of (style, text) spans: the text wrapped beside the lead spans, which stand on its first line."""
+    indent = sum(len(part) for _, part in lead)
+    first, *rest = textwrap.wrap(text, max(width - indent, 10), break_on_hyphens=False) or [""]
+    return [[*lead, (style, first)], *([("", " " * indent), (style, line)] for line in rest)]
+
+
+def clock(stamp):
+    """Return the time of today's stamp, and the day with it for an older one."""
+    try:
+        when = datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return stamp
+    return f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when.day} {when:%b %H:%M}"
+
+
+def base(height):
+    """Return (lines above the key hints, the line of the hints), with an empty line above them unless the popup is small."""
+    return (height - 2, height - 1) if height >= 20 else (max(height - 1, 1), height - 1)
+
+
+def room(width):
+    """Return how wide the text of an opened task is."""
+    return max(min(width - 4, 90), 30)
 
 
 def detail(node, width):
     """Return the lines showing one task in full."""
-    width = max(min(width, 90), 30)
-    lines = [*textwrap.wrap(node["title"], width), ""]
-    for name, value in node["about"].items():
-        lines += textwrap.wrap(value or "-", width, initial_indent=f"{name:<13}", subsequent_indent=" " * 13)
+    about = node["about"]
+    number, _, title = node["title"].partition(". ")
+    ticket = TICKET.fullmatch(title)
+    lines = hang([("accent", f"{number}  ")], ticket[2] if ticket else title, width, "bold")
+    if ticket:
+        lines.append([("", " " * (len(number) + 2)), ("dim", ticket[1])])
+    lines.append([])
+
+    # Who, where and when on one line, or more when the popup is narrow.
+    facts = [(node["status"], f"{node['icon']}  {about['Status']}")]
+    if about["Worker"]:
+        icon = ICONS.get(about["Worker"].split("-")[0], PERSON)
+        state = "" if about["Status"] == "done" else f" {about['State']}"
+        facts.append(("blocked" if node["stale"] else "", f"{icon}  {about['Worker']}{state}"))
+    facts += [("", f"{BOSS}  {about['Coordinator']}")] if about["Coordinator"] else []
+    facts.append(("dim", f"{CLOCK}  {clock(about['Updated'])}"))
+    row = []
+    for style, text in facts:
+        if row and sum(len(part) for _, part in row) + 4 + len(text) > width:
+            lines.append(row)
+            row = []
+        start = [("", "    ")] if row else []
+        *full, last = hang([*row, *start], text, width, style) if not row else [[*row, *start, (style, text)]]
+        lines += full
+        row = last
+    lines += [row, [("dim", "─" * width)]]
+    if about["Note"]:
+        lines += hang([], about["Note"], width, "bold" if about["Status"] == "needs you" else "")
+
     if node["details"]:
-        lines.append("")
-        for line in node["details"].split(BREAK):
-            lines += textwrap.wrap(line, width) or [""]
+        lines.append([])
+        parts = [(PART.fullmatch(line), line) for line in node["details"].split(BREAK)]
+        # The names of the parts get a column of their own where that leaves room for the text.
+        column = max((len(part[1]) for part, _ in parts if part), default=0) + 2 if width >= 56 else 0
+        for part, line in parts:
+            if part:
+                icon = PART_ICONS.get(part[1].split()[0].lower(), " ")
+                name = [("accent", f"{icon}  {part[1]:<{column}}")]
+                lines += hang(name, part[2], width) if column else [name, *hang([("", "   ")], part[2], width)]
+            else:
+                lines += hang([("", " " * (column + 3))] if column > 2 and line else [], line, width)
     return lines
 
 
 def conversation(node, width):
-    """Return the lines showing what the user and the coordinator said about one task, oldest first."""
-    width = max(min(width, 90), 30)
-    lines = ["", "Conversation:"] if node["log"] else []
-    for entry in filter(None, node["log"].split(BREAK)):
-        when, (who, _, words) = entry[5:16], entry[17:].partition(": ")
-        start = f"{when}  {'You' if who == 'You' else 'Coord':<7}"
-        lines += textwrap.wrap(words, width, initial_indent=start, subsequent_indent=" " * len(start)) or [start]
+    """Return the lines showing what the user and the coordinator said about one task, newest first."""
+    lines = [[], [("accent", f"{TALK}  "), ("bold", "Conversation"), ("dim", "  newest first")]] if node["log"] else []
+    entries = [(clock(entry[:16]), entry[17:].partition(": ")) for entry in node["log"].split(BREAK) if entry]
+    column = max((len(when) for when, _ in entries), default=0)
+    for when, (who, _, words) in reversed(entries):
+        mine = who == "You"
+        lines += hang([("dim", f"{when:>{column}}  "), ("accent" if mine else "", f"{PERSON if mine else BOSS}  {'You' if mine else 'Coord':<7}")], words, width)
     return lines
 
 
 def choices(node, choice, width):
     """Return (lines, first line of the chosen option, line after it) for the answers to pick from."""
-    width = max(min(width, 90), 30)
-    lines, first, last = ["", "Your answer:"], 0, 0
+    lines, first, last = [[], [("accent", f"{ANSWER}  "), ("bold", "Your answer")]], 0, 0
     for number, option in enumerate([*node["options"], OWN], 1):
-        mark = "❯" if number - 1 == choice else " "
+        chosen = number - 1 == choice
         start = len(lines)
-        lines += textwrap.wrap(option, width, initial_indent=f"{mark} {number}. ", subsequent_indent=" " * 5)
-        if number - 1 == choice:
+        lines += hang([("chosen" if chosen else "accent", f"{'❯' if chosen else ' '} {number}  ")], option, width, "chosen" if chosen else "")
+        if chosen:
             first, last = start, len(lines)
     return lines, first, last
+
+
+def step_through(choice, step, count, scroll, first):
+    """Return (choice, scroll) after an arrow key: it moves between the answers, and scrolls where there is no next one."""
+    if step > 0 and choice == count - 1 or step < 0 and (choice <= 0 or scroll > first):  # or the chosen answer is out of view above
+        return choice, scroll + step
+    return choice + step, scroll
+
+
+def spread(lines):
+    """Return (y, x, text, style) for each span of the lines."""
+    found = []
+    for y, line in enumerate(lines):
+        x = 0
+        for style, text in line:
+            found.append((y, x, text, style))
+            x += len(text)
+    return found
 
 
 def message(node, answer):
@@ -205,28 +386,30 @@ def noted(option, note):
     return f"{option} (my note: {note})" if note else ""
 
 
-def ask(screen, node, answer="", option=""):
+def ask(screen, node, styles, answer="", option=""):
     """Let the user type a reply, or a note to the chosen option, from a draft if there is one; return it, or "" when cancelled."""
     curses.curs_set(1)
     screen.timeout(-1)
     try:
         while True:
             height, width = screen.getmaxyx()
-            room = max(min(width - 4, 90), 30)
-            lines = [*detail(node, width - 4), ""]
+            visible, hints = base(height)
+            wide = room(width)
+            lines = [*detail(node, wide), []]
             if option:
-                lines += [*textwrap.wrap(f"Your answer: {option}", room), "", "Your note:"]
-            typed = textwrap.wrap(f"> {answer}_", room, drop_whitespace=False)
-            shown = (lines + typed)[-(height - 1):]  # keep the reply in view on a small screen
-            typed_from = len(shown) - len(typed)
-            left = max((width - room) // 2, 0)
-            above = max((height - 1 - len(shown)) // 2, 0)
+                lines += [*hang([("accent", f"{ANSWER}  ")], option, wide, "chosen"), []]
+            lines.append([("accent", f"{PERSON}  "), ("bold", "Your note" if option else "Your reply")])
+            typed = textwrap.wrap(f"❯ {answer}_", wide, drop_whitespace=False)
+            shown = (lines + [[("bold", line)] for line in typed])[-visible:]  # keep the reply in view on a small screen
+            left = max((width - wide) // 2, 0)
+            above = max((visible - len(shown)) // 2, 0)
             screen.erase()
-            for y, line in enumerate(shown):
-                line = line[:-1] if y == len(shown) - 1 else line  # the "_" only holds the cursor's place
-                screen.addnstr(above + y, left, line, width - 1 - left, curses.A_BOLD if y >= typed_from else 0)
-            screen.addnstr(height - 1, 0, "enter: send to the coordinator · esc: cancel", width - 1, curses.A_DIM)
-            screen.move(above + len(shown) - 1, min(left + len(shown[-1]) - 1, width - 1))
+            shown[-1] = [("bold", typed[-1][:-1])]  # the "_" only holds the cursor's place
+            for y, x, text, style in spread(shown):
+                if left + x < width - 1:
+                    screen.addnstr(above + y, left + x, text, width - 1 - left - x, styles.get(style, 0))
+            screen.addnstr(hints, 2, "enter: send to the coordinator · esc: cancel", width - 3, curses.A_DIM)
+            screen.move(above + len(shown) - 1, min(left + len(typed[-1]) - 1, width - 1))
             key = screen.get_wch()
             if key in ("\n", "\r", curses.KEY_ENTER):
                 return answer.strip()
@@ -342,10 +525,12 @@ def move(boxes, index, key):
     return min(candidates, key=lambda i: abs(boxes[i][2] - x))
 
 
-def summary(agents, late=()):
+def summary(agents, late=(), out=()):
     """Return the tab bar text, or "" so Herdr hides the widget."""
     statuses = [agent["agent_status"] for agent in agents]
-    parts = [f"⚠ {len(late)} stalled"] if late else []
+    empty = sum(task["worker"] in out for task in late)
+    counts = ((empty, "out of usage"), (len(late) - empty, "stalled"))
+    parts = [f"⚠ {count} {what}" for count, what in counts if count]
     return " · ".join(parts + [f"{statuses.count(status)} {status}" for status in WAITING if status in statuses])
 
 
@@ -353,9 +538,10 @@ def report():
     """Print the tab bar text, and notify the user once about each task that has come to a stop."""
     agents, tasks = herdr("agent", "list")["agents"], read_tasks()
     late, news = stalled(tasks, agents, time.time())
-    print(summary(agents, late), flush=True)
+    out = limits(late, agents)
+    print(summary(agents, late, out), flush=True)
     for task in news:
-        state = progress(task, agents)[2]
+        state = out.get(task["worker"]) or progress(task, agents)[2]
         herdr("notification", "show", f"Task stopped: {task['task'][:60]}", "--body", f"{task['worker']} {state}. Open the task list to see it.".strip(), "--sound", "request")
     for agent, known in zip(agents, relabel(agents, tasks)):  # the sidebar only shows labels Herdr has
         if known["tokens"] != (agent.get("tokens") or {}):
@@ -367,25 +553,33 @@ def main(screen):
     curses.curs_set(0)
     curses.use_default_colors()
     curses.set_escdelay(25)
+    curses.mouseinterval(0)
+    wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)  # older curses, as on some Macs, lacks it
+    curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)
     colors = {}
     for pair, (status, color) in enumerate(COLORS.items(), 1):
         curses.init_pair(pair, color, -1)
         colors[status] = curses.color_pair(pair)
+    curses.init_pair(len(COLORS) + 1, curses.COLOR_BLUE, -1)  # generated themes keep their main, readable color here
+    accent = curses.color_pair(len(COLORS) + 1)
+    styles = colors | {"accent": accent, "chosen": accent | curses.A_BOLD, "bold": curses.A_BOLD, "dim": curses.A_DIM}
     loaded = None  # when the data was read; it is read again every 2s
     selected, view, opened, notice, draft, choice, scroll, asked = None, None, None, "", "", -1, 0, None  # opened: key of the task shown in full
     while True:
         height, width = screen.getmaxyx()
+        visible, hints = base(height)
         if loaded is None or time.monotonic() - loaded >= 2:
             loaded, failure = time.monotonic(), ""
             try:
                 agents = herdr("agent", "list")["agents"]
                 workspaces = herdr("workspace", "list")["workspaces"]
-                tasks = read_tasks()
+                tasks = answered(read_tasks(), agents, time.time())
+                out = limits(tasks, agents)
                 found = groups(relabel(agents, tasks), workspaces)
                 if not view:  # open on the task list, unless it has nothing to show
                     view = "tasks" if any(node for node, _ in board(tasks, agents, workspaces, width)) else "diagram"
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-                agents, workspaces, found, tasks, failure = [], [], ([], []), [], f"herdr failed: {error}"
+                agents, workspaces, found, tasks, out, failure = [], [], ([], []), [], {}, f"herdr failed: {error}"
         view = view or "diagram"
         following = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]
         footer = failure or f"tab: {following} · arrows: move · enter: {'open' if view == 'tasks' else 'jump'} · q: close"
@@ -393,53 +587,50 @@ def main(screen):
         if as_diagram:
             texts, boxes = diagram(*found, width - 1)
         else:
-            rows = board(tasks, agents, workspaces, width - 2) if view == "tasks" else tree(*found)
-            texts = [(y, 0, line) for y, (_, line) in enumerate(rows)]
+            rows = board(tasks, agents, workspaces, width - 2, out) if view == "tasks" else tree(*found)
+            texts = spread([line for _, line in rows]) if view == "tasks" else [(y, 0, line) for y, (_, line) in enumerate(rows)]
             boxes = [(node, y, 0) for y, (node, _) in enumerate(rows) if node]
         shown = next((node for node, _, _ in boxes if opened and node.get("key") == opened), None)
         if shown:
             question = (shown["key"], shown["title"], shown["about"]["Note"], shown["details"], shown["options"])
             if asked != question:  # an answer belongs to the exact question it was chosen for
-                if asked:
+                if asked and (asked[-1] or draft):  # there was something to answer
                     notice = "The question changed, read it again."
                 asked, choice, draft, scroll = question, -1, "", 0
-            lines, marked = detail(shown, width - 4), range(0)
+            lines = detail(shown, room(width))
             if shown["options"]:
-                answers, first, last = choices(shown, choice, width - 4)
-                marked = range(len(lines) + first, len(lines) + last)
-                lines += answers
-            lines += conversation(shown, width - 4)
-            texts, boxes = [(y, 0, line) for y, line in enumerate(lines)], []
-            footer = ("enter: send · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
-            if len(lines) > height - 1:
-                footer += "space/b: scroll · "
+                lines += choices(shown, choice, room(width))[0]
+            lines += conversation(shown, room(width))
+            texts, boxes = spread(lines), []
+            footer = (f"enter: send {choice + 1} · " if 0 <= choice < len(shown["options"]) else "enter: type · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
+            if len(lines) > visible:
+                footer += "wheel/space/b: scroll · "
             footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
-        visible = max(height - 1, 1)
         span = 4 if as_diagram else 1  # lines per entry
         top = max(boxes[index][1] + span - visible, 0) if boxes else 0
         if shown:
-            top = scroll = max(min(scroll, len(texts) - visible), 0)
+            top = scroll = max(min(scroll, len(lines) - visible), 0)
         # Center the content; once it is taller than the popup, scroll instead.
-        wide = max((x + len(text) for _, x, text in texts), default=0)
-        tall = max((y + 1 for y, _, _ in texts), default=0)
+        wide = room(width) if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
+        tall = max((y + 1 for y, *_ in texts), default=0)
         left, above = max((width - wide) // 2, 0), max((visible - tall) // 2, 0)
 
-        spinning = any(SPIN[0] in text for _, _, text in texts)
+        spinning = any(SPIN[0] in text for _, _, text, *_ in texts)
         turn = SPIN[int(time.monotonic() * 10) % len(SPIN)]
         screen.erase()
-        for y, x, text in texts:
+        for y, x, text, *style in texts:
             text = text.replace(SPIN[0], turn)
             if not (top <= y < top + visible and x + left < width - 1):
                 continue
-            attr = 0
-            if shown:
-                attr = curses.A_BOLD | colors.get(shown["status"], 0) if y == 0 else curses.A_BOLD if y in marked else 0
+            attr = styles.get(style[0], 0) if style else 0
             for number, (node, by, bx) in enumerate(boxes):
                 inside = by <= y < by + span and (not as_diagram or bx <= x < bx + BOX)
-                if inside:
+                if inside and style:
+                    attr = accent | curses.A_REVERSE if number == index else attr
+                elif inside:
                     attr = colors.get(node["status"], 0)
                     if number == index:
                         text = text.translate(HEAVY)
@@ -447,25 +638,42 @@ def main(screen):
             screen.addnstr(y - top + above, x + left, text, width - 1 - x - left, attr)
         if not texts:
             screen.addnstr(0, 0, "Nothing waiting on you", width - 1)
-        screen.addnstr(height - 1, 0, notice or footer, width - 1, curses.A_BOLD if notice else curses.A_DIM)
+        screen.addnstr(hints, 2, notice or footer, width - 3, curses.A_BOLD if notice else curses.A_DIM)
 
         screen.timeout(100 if spinning else 2000)
         key = screen.getch()
         enter = key in (ord("\n"), curses.KEY_ENTER)
         if key != -1:
             notice = ""
+        wheel = 0
+        if key == curses.KEY_MOUSE:
+            try:
+                button = curses.getmouse()[4]
+            except curses.error:
+                continue
+            wheel = 1 if button & wheel_down else -1 if button & curses.BUTTON4_PRESSED else 0
+            if not wheel:
+                continue
+            key = curses.KEY_DOWN if wheel > 0 else curses.KEY_UP
         if shown:
             count = len(shown["options"]) + 1
             step = {curses.KEY_DOWN: 1, ord("j"): 1, curses.KEY_UP: -1, ord("k"): -1}.get(key, 0)
             page = {curses.KEY_NPAGE: 1, ord(" "): 1, curses.KEY_PPAGE: -1, ord("b"): -1}.get(key, 0) * max(visible - 2, 1)
             number = key - ord("1") if ord("1") <= key <= ord("9") else -1
-            if page or (step and count == 1):
-                scroll += page or step
+            if wheel or page or (step and count == 1):
+                scroll += wheel * 3 or page or step
                 continue
             if step or 0 <= number < count > 1:
-                choice, draft = number if number >= 0 else (max(choice, -1 if step > 0 else 0) + step) % count, ""
-                _, first, last = choices(shown, choice, width - 4)
-                body = len(detail(shown, width - 4))
+                body = len(detail(shown, room(width)))
+                before = choice
+                if step:
+                    choice, scroll = step_through(choice, step, count, scroll, body + choices(shown, choice, room(width))[1])
+                    if choice == before:
+                        continue
+                else:
+                    choice = number
+                draft = ""
+                _, first, last = choices(shown, choice, room(width))
                 scroll = min(max(scroll, body + last - visible), body + first)  # keep the chosen answer in view
                 continue
         option = shown["options"][choice] if shown and 0 <= choice < len(shown["options"]) and not draft else ""
@@ -474,18 +682,21 @@ def main(screen):
             if shown["options"] and choice < 0:
                 continue  # a second Enter by accident must not send anything
             if note:
-                answer = noted(option, ask(screen, shown, option=option))
+                answer = noted(option, ask(screen, shown, styles, option=option))
             elif option:
                 answer = option
             else:
-                answer, draft = ask(screen, shown, draft), ""
+                answer, draft = ask(screen, shown, styles, draft), ""
             if answer:
                 try:
                     herdr("agent", "prompt", shown["boss"], message(shown, answer))
-                    opened, notice, loaded = None, "Sent to the coordinator.", None
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
                     reason = (getattr(error, "stderr", "") or str(error)).strip()
                     draft, notice = answer, f"Not sent (enter: try again, g: go there): {reason}"
+                    continue
+                with suppress(OSError):  # it is sent; without this note the task only moves later
+                    remember(shown["key"].removeprefix("task "), shown["about"]["Note"], answer, time.time())
+                opened, notice, loaded = None, "Sent to the coordinator.", None
             continue
         if shown and not (key == ord("g") and shown["pane"]):
             if key in (ord("q"), 27, curses.KEY_LEFT, curses.KEY_BACKSPACE, 127):

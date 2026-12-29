@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import tasks as popup
-from tasks import conversation, FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, noted, relabel, stalled, summary, tree
+from tasks import answered, clock, conversation, FIELDS, SPIN, board, choices, detail, diagram, groups, limit, limits, message, move, noted, relabel, remember, stalled, step_through, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -21,6 +21,10 @@ AGENTS = [
     agent("p2", "idle"),
     agent("p3", "blocked"),
 ]
+
+
+def plain(lines):
+    return ["".join(text for _, text in line) for line in lines]
 
 
 class TasksTest(unittest.TestCase):
@@ -81,19 +85,21 @@ class TasksTest(unittest.TestCase):
             ("6", "needs-you", "Approve", "the commit", "dev-2", "boss", now),
         ]
         found = board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows], agents, SPACES, 130)
+        found = [(node, "".join(part for _, part in line)) for node, line in found]
         text = "\n".join(line for _, line in found)
         self.assertNotIn("Old", text)
-        order = [text.index(word) for word in ("NEEDS YOU (1)", "Approve", "DOING (3)", "DONE", "Shipped")]
+        order = [text.index(word) for word in ("Needs you  1", "Approve", "In progress  3", "Done", "Shipped")]
         self.assertEqual(order, sorted(order))
-        lines = {line.strip(f" {SPIN}").split()[1]: (node, line) for node, line in found if node}
-        self.assertNotIn("⚠", lines["Running"][1])
-        self.assertIn("⚠ dev-2 idle", lines["Stopped"][1])
+        lines = {line.strip(f" {SPIN}\uf071").split()[1]: (node, line) for node, line in found if node}
+        self.assertNotIn("\uf071", lines["Running"][1])
+        self.assertIn("dev-2 idle", lines["Stopped"][1])
+        self.assertTrue(lines["Stopped"][1].startswith("\uf071"))
         self.assertEqual([line for _, line in found if SPIN[0] in line], [lines["Running"][1]])
-        self.assertIn("⚠ dev-9 gone", lines["Lost"][1])
+        self.assertIn("dev-9 gone", lines["Lost"][1])
         self.assertIn("no coordinator", lines["Lost"][1])
         agents[0]["agent_status"] = "working"
-        busy = "\n".join(line for _, line in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, rows[3]))], agents, SPACES, 130))
-        self.assertNotIn("⚠", busy)
+        busy = "\n".join(part for _, line in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, rows[3]))], agents, SPACES, 130) for _, part in line)
+        self.assertNotIn("\uf071", busy)
         self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", None, None])
         self.assertEqual((lines["Approve"][0]["pane"], lines["Approve"][0]["place"]), ("boss", "coordinator"))
         self.assertTrue(all(len(line) <= 130 for _, line in found))
@@ -105,16 +111,18 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(node["options"], [])  # nobody to send an answer to
         boss = agent("boss", "idle", "coordinator")
         node = next(node for node, _ in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row))], [boss], SPACES, 100) if node)
-        lines = detail(node, 60)
+        lines = plain(detail(node, 60))
         self.assertTrue(all(len(line) <= 60 for line in lines))
         text = " ".join(" ".join(lines).split())
         self.assertIn(note, text)
         self.assertIn(row[2].strip(), text)
-        self.assertIn("Worker dev-1 (gone)", text)
-        self.assertEqual(lines[-3:], ["Done: x", "", "Need: y"])
+        self.assertIn("dev-1 gone", text)
+        self.assertEqual(lines[-3:], ["\uf00c  Done  x", "", "   Need  y"])
+        for width in (30, 40, 56, 90):
+            self.assertTrue(all(len(line) <= width for line in plain(detail(node, width) + conversation(node, width))), width)
         answers, first, last = choices(node, 1, 60)
-        self.assertEqual(answers[1:], ["Your answer:", "  1. Merge it", "❯ 2. Wait", "  3. Type my own answer"])
-        self.assertEqual(answers[first:last], ["❯ 2. Wait"])
+        self.assertEqual(plain(answers)[1:], ["\uf112  Your answer", "  1  Merge it", "❯ 2  Wait", "  3  Type my own answer"])
+        self.assertEqual(plain(answers[first:last]), ["❯ 2  Wait"])
         sent = message(node, "yes, push them")
         self.assertTrue(sent.startswith("My reply on task 7. Copied from the task list"))
         self.assertIn(note, sent)
@@ -139,12 +147,22 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(noted("Opened by hand", ""), "")  # cancelled: nothing is sent
 
     def test_conversation_shows_who_said_what(self):
-        node = {"log": "2026-12-29 09:10 You: Fix: page 1<br>2026-12-29 09:14 Coordinator: dev-1 is fixing it, and this goes on"}
+        node = {"log": "2020-12-29 09:10 You: Fix: page 1<br>2020-12-29 09:14 Coordinator: dev-1 is fixing it, and this goes on"}
         self.assertEqual(
-            conversation(node, 40),
-            ["", "Conversation:", "12-29 09:10  You    Fix: page 1", "12-29 09:14  Coord  dev-1 is fixing it,", " " * 20 + "and this goes on"],
+            plain(conversation(node, 44)),
+            ["", "\uf086  Conversation  newest first", "29 Dec 09:14  \uf0e8  Coord  dev-1 is fixing it,", " " * 24 + "and this goes on", "29 Dec 09:10  \uf007  You    Fix: page 1"],
         )
         self.assertEqual(conversation({"log": ""}, 40), [])
+        self.assertEqual(clock(datetime.now().strftime("%Y-%m-%d 09:10")), "09:10")
+
+    def test_arrows_choose_an_answer_and_scroll_past_the_last_one(self):
+        self.assertEqual(step_through(-1, 1, 3, 0, 20), (0, 0))
+        self.assertEqual(step_through(1, 1, 3, 0, 20), (2, 0))
+        self.assertEqual(step_through(2, 1, 3, 0, 20), (2, 1))  # no next answer
+        self.assertEqual(step_through(2, -1, 3, 25, 22), (2, 24))  # back up to the answers first
+        self.assertEqual(step_through(2, -1, 3, 5, 22), (1, 5))
+        self.assertEqual(step_through(0, -1, 3, 5, 20), (0, 4))
+        self.assertEqual(step_through(-1, -1, 3, 5, 0), (-1, 4))
 
     def test_a_pipe_in_a_task_is_shown_as_written(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(popup, "TASKS", Path(folder) / "tasks.md"):
@@ -175,6 +193,72 @@ class TasksTest(unittest.TestCase):
             self.assertEqual(stalled([task], [boss, idle], 90), ([], []))  # a new stop starts a new wait
             self.assertEqual(stalled([task], [boss, idle], 160), ([task], [task]))
         self.assertEqual(summary([{"agent_status": "done"}], [task]), "⚠ 1 stalled · 1 done")
+
+    def test_an_answered_task_is_in_progress_until_the_coordinator_takes_it(self):
+        row = "| 4 | needs-you | Avatar | Skip it? | dev-3 | boss | 2026-12-29 10:02 | Why | Skip<br>Push | {log} |\n"
+        busy, idle = agent("boss", "working", "coordinator"), agent("boss", "idle", "coordinator")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(popup, "TASKS", Path(folder) / "tasks.md"):
+            popup.TASKS.write_text(row.format(log=""))
+
+            def status(boss, now):
+                return answered(popup.read_tasks(), [boss], now)[0]["status"]
+
+            self.assertEqual(status(busy, 0), "needs-you")
+            remember("4", "Another question?", "Skip", 0)  # it changed while the user answered
+            self.assertEqual(status(busy, 0), "needs-you")
+            remember("4", "Skip it?", "Skip", 0)
+            self.assertEqual([status(busy, 1), status(idle, 1), status(busy, 900)], ["doing"] * 3)
+            self.assertEqual(status(idle, 900), "needs-you")  # nobody acted on it
+            [task] = answered(popup.read_tasks(), [idle], 1)
+            node, line = next(found for found in board([task], [idle], SPACES, 130) if found[0])
+            [line] = plain([line])
+            self.assertIn("you answered: Skip", line)
+            self.assertNotIn("\uf071", line)
+            self.assertEqual((node["options"], node["place"]), ([], "coordinator"))
+            popup.TASKS.write_text(row.format(log="2026-12-29 10:05 You: Skip"))  # only logged so far
+            self.assertEqual(status(busy, 5), "doing")
+            remember("4", "you answered: Skip", "Push", 5)  # a second thought
+            self.assertEqual(answered(popup.read_tasks(), [busy], 6)[0]["note"], "you answered: Push")
+            popup.TASKS.write_text(row.format(log="2026-12-29 11:00 Coordinator: Skip it?"))  # asked again in the same words
+            self.assertEqual(status(busy, 6), "needs-you")
+            popup.TASKS.write_text(row.format(log="").replace("Skip it?", "Really?"))
+            self.assertEqual(status(busy, 5), "needs-you")
+
+    def test_the_list_keeps_its_width_and_marks_what_was_cut(self):
+        task = dict.fromkeys(FIELDS, "") | {"id": "10", "status": "todo", "task": "SHOP-2612-00000001 " + "Long title " * 9, "note": "overdue " * 20, "worker": "investigator-12", "coordinator": "x"}
+        for width in range(60, 200, 7):
+            rows = plain([line for _, line in board([task, task | {"id": "2", "status": "doing", "task": "Short"}], [], SPACES, width)])
+            self.assertTrue(all(len(line) <= width for line in rows), width)
+            self.assertIn("…", rows[-1])
+            self.assertEqual("SHOP-2612-00000001" in rows[-1], width >= 110)
+
+    def test_tasks_without_a_coordinator_say_so_and_names_stay_whole(self):
+        task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "todo", "task": "Fix", "coordinator": "gone"}
+        self.assertIn("no coordinator", plain([board([task], [], SPACES, 130)[1][1]])[0])
+        boss = agent("gone", "idle", "coordinator")
+        self.assertNotIn("standard", plain([board([task], [boss], SPACES, 130)[1][1]])[0])  # one project: no column
+        self.assertEqual(plain(popup.hang([], "merge the branch hotfix-avatar-photos now", 26)), ["merge the branch", "hotfix-avatar-photos now"])
+
+    def test_a_usage_limit_is_told_apart_from_other_stops(self):
+        box = "\n\n───\n❯ try this next\n───\n  Opus | 21% context\n  ⏵⏵ auto mode on"
+        claude = "❯ Check it\n\n● You've hit your 5-hour limit · resets 7pm (Asia/Jakarta)\n\n∷ Usage limit reached · set to continue automatically at 7pm"
+        self.assertEqual(limit(claude + box), "out of usage, resets 7pm (Asia/Jakarta)")
+        self.assertEqual(limit(" Error: You have hit your ChatGPT usage limit (plus plan). Try again in ~129 min."), "out of usage, try again in ~129 min")
+        self.assertEqual(limit("Error: Codex error event: The usage limit has been reached (code=x)"), "out of usage")
+        self.assertEqual(limit(claude + "\n❯ continue\n● Done." + box), "")  # it went on
+        self.assertEqual(limit("● The login page now says You've hit your limit after 5 tries" + box), "")
+        self.assertEqual(limit(""), "")
+
+        task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "doing", "task": "Fix", "worker": "tester-3", "coordinator": "boss"}
+        agents = [agent("boss", "idle"), agent("a", "idle") | {"name": "tester-3"}, agent("b", "idle") | {"name": "other"}]
+        with mock.patch.object(popup, "run", return_value=claude + box) as read:
+            out = limits([task], agents)
+            self.assertEqual(limits([task | {"status": "done"}], agents), {})
+        self.assertEqual(read.call_count, 1)  # only the worker of a stopped task is read
+        node, line = next(row for row in board([task], agents, SPACES, 130, out) if row[0])
+        self.assertIn("tester-3 out of usage", plain([line])[0])
+        self.assertIn("tester-3 out of usage, resets 7pm (Asia/Jakarta)", " ".join(plain(detail(node, 90))))
+        self.assertEqual(summary([], [task, task | {"worker": "dev-1"}], out), "⚠ 1 out of usage · ⚠ 1 stalled")
 
     def test_summary_counts_waiting_and_is_empty_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]
