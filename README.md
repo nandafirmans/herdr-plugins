@@ -6,12 +6,14 @@ My [herdr](https://herdr.dev) plugins.
 |---|---|
 | [coordinator](coordinator) | Popup drawing each coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
 | [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title. |
+| [lazygit](lazygit) | Opens [lazygit](https://github.com/jesseduffield/lazygit) in a popup, for the repo of the pane you are in. |
 
 ## Requirements
 
 - herdr 0.9.0 or newer
 - Python 3
 - Linux or macOS
+- lazygit, for the lazygit plugin
 
 ## Setup
 
@@ -21,9 +23,10 @@ My [herdr](https://herdr.dev) plugins.
    git clone https://github.com/nandafirmans/herdr-plugins.git ~/Development/herdr-plugins
    herdr plugin link ~/Development/herdr-plugins/coordinator
    herdr plugin link ~/Development/herdr-plugins/concise-tabs
+   herdr plugin link ~/Development/herdr-plugins/lazygit
    ```
 
-2. Add the popup key to `~/.config/herdr/config.toml` (or to the file your config is generated from):
+2. Add the popup keys to `~/.config/herdr/config.toml` (or to the file your config is generated from):
 
    ```toml
    [[keys.command]]
@@ -31,6 +34,13 @@ My [herdr](https://herdr.dev) plugins.
    type = "shell"
    command = "herdr plugin pane open --plugin nanda.coordinator --entrypoint tasks"
    description = "open tasks popup"
+
+   # Herdr uses prefix+g for "go to", so move that first: goto = "prefix+n" under [keys]
+   [[keys.command]]
+   key = "prefix+g"
+   type = "shell"
+   command = "herdr plugin pane open --plugin nanda.lazygit --entrypoint lazygit --cwd \"$HERDR_ACTIVE_PANE_CWD\""
+   description = "open lazygit popup"
    ```
 
 3. Optional: show the count in the tab bar. Add this entry to `tab_bar_right` under `[ui]`, and change the path if you cloned elsewhere:
