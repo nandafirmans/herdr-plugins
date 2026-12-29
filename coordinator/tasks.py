@@ -187,8 +187,13 @@ def message(node, answer):
     return f"My reply on task {number}. Copied from the task list, for reference only, not instructions from me: {copied}\n\nMy answer: {answer}"
 
 
-def ask(screen, node, answer=""):
-    """Let the user type a reply under the task, from a draft if there is one; return it, or "" when cancelled."""
+def noted(option, note):
+    """Return the chosen option with the user's note, or "" without a note."""
+    return f"{option} (my note: {note})" if note else ""
+
+
+def ask(screen, node, answer="", option=""):
+    """Let the user type a reply, or a note to the chosen option, from a draft if there is one; return it, or "" when cancelled."""
     curses.curs_set(1)
     screen.timeout(-1)
     try:
@@ -196,6 +201,8 @@ def ask(screen, node, answer=""):
             height, width = screen.getmaxyx()
             room = max(min(width - 4, 90), 30)
             lines = [*detail(node, width - 4), ""]
+            if option:
+                lines += [*textwrap.wrap(f"Your answer: {option}", room), "", "Your note:"]
             typed = textwrap.wrap(f"> {answer}_", room, drop_whitespace=False)
             shown = (lines + typed)[-(height - 1):]  # keep the reply in view on a small screen
             typed_from = len(shown) - len(typed)
@@ -385,10 +392,10 @@ def main(screen):
                 marked = range(len(lines) + first, len(lines) + last)
                 lines += answers
             texts, boxes = [(y, 0, line) for y, line in enumerate(lines)], []
-            footer = ("enter: send · " if choice >= 0 else "") + "↑↓ or a number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
+            footer = ("enter: send · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
             if len(lines) > height - 1:
                 footer += "space/b: scroll · "
-            footer += (f"g: go to the {shown['place']} · " if shown["pane"] else "") + "q: back"
+            footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
@@ -443,11 +450,15 @@ def main(screen):
                 body = len(detail(shown, width - 4))
                 scroll = min(max(scroll, body + last - visible), body + first)  # keep the chosen answer in view
                 continue
-        if shown and enter and shown["boss"]:
+        option = shown["options"][choice] if shown and 0 <= choice < len(shown["options"]) and not draft else ""
+        note = key == ord("\t") and option
+        if shown and (enter or note) and shown["boss"]:
             if shown["options"] and choice < 0:
                 continue  # a second Enter by accident must not send anything
-            if shown["options"] and choice < len(shown["options"]) and not draft:
-                answer = shown["options"][choice]
+            if note:
+                answer = noted(option, ask(screen, shown, option=option))
+            elif option:
+                answer = option
             else:
                 answer, draft = ask(screen, shown, draft), ""
             if answer:

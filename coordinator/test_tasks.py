@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import tasks as popup
-from tasks import FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, relabel, stalled, summary, tree
+from tasks import FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, noted, relabel, stalled, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -133,6 +133,10 @@ class TasksTest(unittest.TestCase):
         self.assertEqual((boss["pane"], [node["pane"] for node in workers], [node["pane"] for node in others]), ("a", ["b"], ["c"]))
         kept = relabel([agent("a", "idle", "dev-7")], tasks)
         self.assertEqual(kept[0]["tokens"]["link"], "dev-7")
+
+    def test_a_note_goes_with_the_chosen_option(self):
+        self.assertEqual(noted("Opened by hand", "http://x/7"), "Opened by hand (my note: http://x/7)")
+        self.assertEqual(noted("Opened by hand", ""), "")  # cancelled: nothing is sent
 
     def test_a_pipe_in_a_task_is_shown_as_written(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(popup, "TASKS", Path(folder) / "tasks.md"):
