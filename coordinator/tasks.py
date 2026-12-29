@@ -3,6 +3,7 @@
 import curses
 import fcntl
 import json
+import mmap
 import os
 import re
 import subprocess
@@ -17,11 +18,11 @@ from pathlib import Path
 WAITING = ("blocked", "done")  # also the display order
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"  # the first one marks work in progress; main() turns it
 MARKS = {"blocked": "\uf059", "done": "\uf058", "working": SPIN[0]}  # question, check
-IDLE, SHELL, FOLDER = "\uf10c", "\uf120", "\uf07c"
+IDLE, SHELL, FOLDER, CHIP = "\uf10c", "\uf120", "\uf07c", "\uf2db"
 TASKS_ICON, EMPTY, HAND = "\uf0ae", "\uf244", "\uf256"  # list, empty battery, raised hand
 COLORS = {"blocked": curses.COLOR_RED, "done": curses.COLOR_GREEN, "working": curses.COLOR_YELLOW}
 HEAVY = str.maketrans("┌┐└┘─│┬", "┏┓┗┛━┃┳")
-BOX, GAP, GUTTER = 30, 2, 2
+BOX, TALL, GAP, GUTTER = 30, 5, 2, 2  # box width and height
 VIEWS = ("tasks", "diagram", "tree")
 # The coordinator skill's task.py writes this table.
 TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
@@ -57,6 +58,39 @@ def herdr(*args):
     return json.loads(output)["result"] if output.strip() else {}
 
 
+def last(data, mark, wanted):
+    """Return the newest JSON line of a session file that has the mark and is wanted."""
+    end = len(data)
+    while (at := data.rfind(mark, 0, end)) >= 0:
+        end = data.rfind(b"\n", 0, at) + 1
+        stop = data.find(b"\n", at)
+        with suppress(ValueError):  # a line still being written
+            entry = json.loads(data[end:stop if stop >= 0 else len(data)])
+            if wanted(entry):
+                return entry
+    return {}
+
+
+def model(agent):
+    """Return the model and effort an agent runs on, read from its session file: "sonnet 5.6 · medium"."""
+    session = (agent.get("agent_session") or {}).get("value") or ""
+    try:
+        path = Path(session) if session.endswith(".jsonl") else next((Path.home() / ".claude/projects").glob(f"*/{session}.jsonl")) if session else None
+        if not path:
+            return ""
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if agent["agent"] == "claude":
+                entry = last(data, b'"model":"claude-', lambda entry: entry.get("type") == "assistant" and not entry.get("isSidechain"))
+                name, effort = entry.get("message", {}).get("model", ""), entry.get("effort")
+            else:
+                name = last(data, b'"type":"model_change"', lambda entry: entry.get("type") == "model_change").get("model", "")
+                effort = last(data, b'"type":"thinking_level_change"', lambda entry: entry.get("type") == "thinking_level_change").get("thinkingLevel")
+    except (OSError, ValueError, StopIteration):  # no file yet, or an empty one
+        return ""
+    name = re.sub(r"^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$", lambda found: f"{found[1]} {'.'.join(filter(None, found.groups()[1:]))}", name.split("/")[-1])
+    return " · ".join(filter(None, [name, effort]))
+
+
 def groups(agents, workspaces):
     """Return ((coordinator, its workers) pairs, other agents by workspace, waiting ones first)."""
     labels = {space["workspace_id"]: space["label"] for space in workspaces}
@@ -70,6 +104,7 @@ def groups(agents, workspaces):
             "title": agent.get("terminal_title_stripped") or agent.get("name") or agent["agent"],
             "link": (agent.get("tokens") or {}).get("link", ""),
             "boss": (agent.get("tokens") or {}).get("boss", ""),
+            "model": model(agent),
         }
         for agent in agents
     ]
@@ -533,6 +568,7 @@ def diagram(teams, others, width):
             [(edge, "┌─"), ("chosen", name), (edge, "─" * (size - 3 - len(name)) + "┐")],
             [(edge, "│"), ("bold" if node["status"] in COLORS else "", f" {fit(node['title'], inner)} "), (edge, "│")],
             [(edge, "│"), (style, f" {doing}"), ("dim", f"{space:>{inner - len(doing)}} "), (edge, "│")],
+            [(edge, "│"), ("dim", f" {fit(f'{CHIP}  ' + (node['model'] or 'model unknown'), inner)} "), (edge, "│")],
             [(edge, f"└{'─' * (size - 2)}┘")],
         )):
             texts.extend((y + line, x + at, text, style) for _, at, text, style in spread([spans]))
@@ -547,9 +583,9 @@ def diagram(teams, others, width):
         used = min(len(workers), columns) or 1
         boss_x = GUTTER + (used * (size + GAP) - GAP - size) // 2
         box(boss, start, boss_x, boss["space"], "accent")
-        bottom = start + 4
+        bottom = start + TALL
         middle = boss_x + size // 2
-        placed = grid(workers, start + 6, 6)  # two connector lines above each row of workers
+        placed = grid(workers, start + TALL + 2, TALL + 2)  # two connector lines above each row of workers
         rows = sorted({y for _, y, _ in placed})
         for y in rows:
             bar = y - 2
@@ -560,19 +596,19 @@ def diagram(teams, others, width):
                 down(x, bar, y - 1)
                 connect(y - 1, x, DOWN)  # reach the box below
         if rows:
-            stems.add((start + 3, middle))
-            down(middle, start + 3, rows[0] - 2)
+            stems.add((start + TALL - 1, middle))
+            down(middle, start + TALL - 1, rows[0] - 2)
             down(0, rows[0] - 2, rows[-1] - 2)
             for node, y, x in placed:
                 box(node, y, x, node["space"] if node["space"] != boss["space"] else "")
-            bottom = rows[-1] + 4
+            bottom = rows[-1] + TALL
     for space, nodes in groupby(others, key=lambda node: node["space"]):
         nodes = list(nodes)
         bottom += 1 if bottom else 0
         texts += [(bottom, GUTTER + x, text, style) for _, x, text, style in spread([heading(space, nodes)])]
-        for node, y, x in grid(nodes, bottom + 1, 4):
+        for node, y, x in grid(nodes, bottom + 1, TALL):
             box(node, y, x)
-            bottom = y + 4
+            bottom = y + TALL
     texts += [(y, x, "┬" if (y, x) in stems else LINES[bits], "accent") for (y, x), bits in cells.items()]
     return texts, boxes
 
@@ -682,7 +718,7 @@ def main(screen):
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
-        span, size = (4, box_width(*found, width - 1)) if as_diagram else (1, width)  # lines and columns per entry
+        span, size = (TALL, box_width(*found, width - 1)) if as_diagram else (1, width)  # lines and columns per entry
         top = max(boxes[index][1] + span - visible, 0) if boxes else 0
         # Center the content sideways, and the diagram also up and down; once it is taller than the popup, scroll instead.
         full = side + wide if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)

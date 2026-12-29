@@ -83,6 +83,34 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(boxes[move(boxes, 0, curses.KEY_DOWN)][0]["pane"], "w0")
         self.assertEqual(boxes[move(boxes, 2, curses.KEY_DOWN)][0]["pane"], "w3")
 
+    def test_diagram_shows_the_model_an_agent_runs_on(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(Path, "home", return_value=Path(home)):
+            claude = Path(home) / ".claude/projects/some-project/abc.jsonl"
+            claude.parent.mkdir(parents=True)
+            lines = [
+                '{"type":"assistant","effort":"high","message":{"model":"claude-opus-5-6"}}',
+                '{"type":"assistant","effort":"medium","message":{"model":"claude-sonnet-5-6"}}',
+                '{"type":"user","toolUseResult":{"model":"claude-haiku-5-5"}}',
+                '{"type":"assistant","message":{"model":"<synthetic>"}}',
+                '{"type":"assistant","message":{"model":"claude-opus-5-6"',  # still being written
+            ]
+            claude.write_text("\n".join(lines))
+            omp = Path(home) / "omp.jsonl"
+            omp.write_text('{"type":"model_change","model":"openai-codex/gpt-6.2-sol"}\n{"type":"thinking_level_change","thinkingLevel":"low"}\n{"type":"model_change","model":"openai-codex/gpt-6.1-terra"}\n')
+            empty = Path(home) / "empty.jsonl"
+            empty.touch()
+            found = [
+                agent("a", "idle") | {"agent_session": {"value": "abc"}},
+                agent("b", "idle") | {"agent": "omp", "agent_session": {"value": str(omp)}},
+                agent("c", "idle") | {"agent": "omp", "agent_session": {"value": str(empty)}},
+                agent("d", "idle") | {"agent_session": {"value": "not-written-yet"}},
+                agent("e", "idle") | {"agent_session": None},
+            ]
+            self.assertEqual([popup.model(one) for one in found], ["sonnet 5.6 · medium", "gpt-6.1-terra · low", "", "", ""])
+            shown = "".join(text for _, _, text, _ in diagram(*groups(found, SPACES), width=64)[0])
+        for name in ("sonnet 5.6 · medium", "gpt-6.1-terra · low", "model unknown"):
+            self.assertIn(name, shown)
+
     def test_board_sorts_by_status_and_flags_stale_tasks(self):
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         agents = [
