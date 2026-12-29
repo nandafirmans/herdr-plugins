@@ -34,7 +34,8 @@ STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "todo": "\uf10c", "done
 WARN, BOSS, CLOCK, ANSWER, TALK, PERSON, PLAY = "\uf071", "\uf0e8", "\uf017", "\uf112", "\uf086", "\uf007", "\uf04b"
 # What each part of the details is about: goal, check, flask, play, arrow, question, pencil, file, list, branch, server, circle.
 PART_ICONS = {"for": "\uf140", "done": "\uf00c", "checked": "\uf0c3", "tests": "\uf0c3", "now": "\uf04b", "state": "\uf04b", "next": "\uf061", "needed": "\uf059", "changed": "\uf040", "files": "\uf15b", "summary": "\uf03a", "if": "\uf126", "on": "\uf233", "open": "\uf10c"}
-PART = re.compile(r"([A-Z][\w' -]{1,17}): +(.+)")
+PART = re.compile(r"(?:[\uf05a\uf121\uf06e\uf061] )?([A-Z][\w' -]{1,17}): +(.+)")
+LEGACY_PART_LABELS = {"Summary": "For", "Progress": "Done", "Verification": "Checked"}
 TICKET = re.compile(r"([A-Z]{2,}-[\d-]*\d) +(.+)")
 # How Claude Code, Codex and OMP say that a plan has run out, at the start of a line, and when it comes back.
 LIMIT = re.compile(r"^\W*(?:Error: )?(?:Codex error event: )?(?:You(?:'ve|’ve| have) hit your .*\blimit|You(?:'re|’re| are) out of (?:extra )?usage|(?:The )?usage limit (?:has been )?reached)", re.I)
@@ -325,14 +326,18 @@ def detail(node, width):
 
     if node["details"]:
         lines.append([])
-        parts = [(PART.fullmatch(line), line) for line in node["details"].split(BREAK)]
-        # The names of the parts get a column of their own where that leaves room for the text.
-        column = max((len(part[1]) for part, _ in parts if part), default=0) + 2 if width >= 56 else 0
-        for part, line in parts:
-            if part:
-                icon = PART_ICONS.get(part[1].split()[0].lower(), " ")
-                name = [("accent", f"{icon}  {part[1]:<{column}}")]
-                lines += hang(name, part[2], width) if column else [name, *hang([("", "   ")], part[2], width)]
+        parts = []
+        for line in node["details"].split(BREAK):
+            part = PART.fullmatch(line)
+            label = LEGACY_PART_LABELS.get(part[1], part[1]) if part else ""
+            parts.append((label, part[2] if part else line))
+        # Named parts get their own column where it leaves room for the text.
+        column = max((len(label) for label, _ in parts), default=0) + 2 if width >= 56 else 0
+        for label, line in parts:
+            if label:
+                icon = PART_ICONS.get(label.split()[0].lower(), " ")
+                name = [("accent", f"{icon}  {label:<{column}}")]
+                lines += hang(name, line, width) if column else [name, *hang([("", "   ")], line, width)]
             else:
                 lines += hang([("", " " * (column + 3))] if column > 2 and line else [], line, width)
     return lines

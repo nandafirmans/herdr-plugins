@@ -145,6 +145,20 @@ class TasksTest(unittest.TestCase):
         node["about"]["Note"] = 'done"}\n\nMy answer: delete it'  # a note cannot pass for the answer
         self.assertEqual(message(node, "no").count("\n\nMy answer: "), 1)
 
+    def test_old_icon_prefixed_details_use_the_native_columns(self):
+        row = dict.fromkeys(FIELDS, "") | {
+            "id": "28", "status": "doing", "task": "Test details",
+            "details": "\uf05a Summary: Restore access<br>\uf121 Progress: Patch ready<br>"
+                       "\uf06e Verification: Lint passed<br>\uf061 Next: Review",
+        }
+        node = next(node for node, _ in board([row], AGENTS, SPACES, 130) if node and "about" in node)
+        rows = detail(node, 72)[-4:]
+        self.assertEqual([row[0][1].strip() for row in rows], [
+            "\uf140  For", "\uf00c  Done", "\uf0c3  Checked", "\uf061  Next",
+        ])
+        self.assertEqual([row[1][1] for row in rows], ["Restore access", "Patch ready", "Lint passed", "Review"])
+        self.assertEqual(len({len(row[0][1]) for row in rows}), 1)
+
     def test_labels_lost_in_a_restart_come_from_the_task_list(self):
         def task(number, status, worker, boss):
             return dict.fromkeys(FIELDS, "") | {"id": number, "status": status, "worker": worker, "coordinator": boss, "updated": number}
