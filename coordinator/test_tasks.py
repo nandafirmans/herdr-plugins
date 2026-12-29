@@ -56,16 +56,30 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(len({y for node, y, _ in boxes if node["pane"] in "ab"}), 2)  # one below the other
 
     def test_tree_nests_workers(self):
-        lines = [line for _, line in tree(*groups(AGENTS, SPACES))]
-        self.assertTrue(lines[0].startswith("★ "))
-        self.assertTrue(lines[4].startswith("  └ "))
+        for width in (40, 90, 210):
+            rows = tree(*groups(AGENTS, SPACES), width)
+            lines = plain([line for _, line in rows])
+            self.assertTrue(all(len(line) <= width for line in lines), width)
+            self.assertTrue(lines[0].startswith("★ coordinator"))
+            self.assertTrue(lines[4].startswith("└── developer"))
+            self.assertEqual(lines[5:7], ["", "\uf07c  standard  3"])
+            self.assertTrue(lines[9].startswith("└── \uf120  claude"))  # no role: the program it runs
+            self.assertEqual(len({line.index(state) for line, state in zip(lines[:5], ["working"] * 5)}), 1)  # one column
+        self.assertEqual(tree([], [], 90), [])
 
     def test_diagram_wraps_without_overlap_and_arrows_follow_rows(self):
         texts, boxes = diagram(*groups(AGENTS, SPACES), width=64)  # two boxes per row
         self.assertEqual(len(boxes), 8)
-        self.assertEqual(sum("developer" in text for _, _, text in texts), 4)  # one top border per worker
-        taken = [(y, x + i) for y, x, text in texts for i in range(len(text))]
+        self.assertEqual(sum("developer" in text for _, _, text, _ in texts), 4)  # one top border per worker
+        taken = [(y, x + i) for y, x, text, _ in texts for i in range(len(text))]
         self.assertTrue(all(x < 64 for _, x in taken))
+        for width in range(34, 260, 9):  # wider boxes while the longest row fits
+            texts, boxes = diagram(*groups(AGENTS, SPACES), width)
+            size = popup.box_width(*groups(AGENTS, SPACES), width)
+            self.assertTrue(all(x + len(text) <= width for _, x, text, _ in texts), width)
+            spots = [(y, x) for _, y, x in boxes]
+            self.assertTrue(all(y != v or abs(x - w) >= size for y, x in spots for v, w in spots if (y, x) != (v, w)), width)
+        texts, boxes = diagram(*groups(AGENTS, SPACES), width=64)
         self.assertEqual(boxes[move(boxes, 0, curses.KEY_DOWN)][0]["pane"], "w0")
         self.assertEqual(boxes[move(boxes, 2, curses.KEY_DOWN)][0]["pane"], "w3")
 
@@ -141,6 +155,20 @@ class TasksTest(unittest.TestCase):
         self.assertEqual((boss["pane"], [node["pane"] for node in workers], [node["pane"] for node in others]), ("a", ["b"], ["c"]))
         kept = relabel([agent("a", "idle", "dev-7")], tasks)
         self.assertEqual(kept[0]["tokens"]["link"], "dev-7")
+
+    def test_a_wide_popup_puts_the_conversation_beside_the_task(self):
+        self.assertEqual([popup.room(width, "x") for width in (34, 139, 140, 210, 400)], [(30, 0), (120, 0), (64, 71), (99, 106), (110, 117)])
+        self.assertEqual(popup.room(210, ""), (120, 0))  # nothing to put beside it
+        for width in range(140, 260):
+            wide, side = popup.room(width, "x")
+            self.assertLessEqual(side + wide, width - 4)
+        lines, talk = [[("", f"task {n}")] for n in range(3)], [[("", f"talk {n}")] for n in range(9)]
+        rows = {}
+        for y, x, text, _ in popup.beside(lines, talk, 20, 99, 4):
+            rows.setdefault(y, {})[x] = text
+        self.assertEqual(rows[0], {0: "task 0", 16: "│", 20: "talk 5"})  # the task fits, so it stays; the conversation is at its end
+        self.assertEqual(rows[3], {16: "│", 20: "talk 8"})
+        self.assertEqual(popup.beside(lines, [], 0, 0, 4), popup.spread(lines))
 
     def test_a_note_goes_with_the_chosen_option(self):
         self.assertEqual(noted("Opened by hand", "http://x/7"), "Opened by hand (my note: http://x/7)")

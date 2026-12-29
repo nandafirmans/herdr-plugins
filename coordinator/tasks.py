@@ -16,7 +16,8 @@ from pathlib import Path
 
 WAITING = ("blocked", "done")  # also the display order
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"  # the first one marks work in progress; main() turns it
-MARKS = {"blocked": "●", "done": "✓", "working": SPIN[0]}
+MARKS = {"blocked": "\uf059", "done": "\uf058", "working": SPIN[0]}  # question, check
+IDLE, SHELL, FOLDER = "\uf10c", "\uf120", "\uf07c"
 COLORS = {"blocked": curses.COLOR_RED, "done": curses.COLOR_GREEN, "working": curses.COLOR_YELLOW}
 HEAVY = str.maketrans("┌┐└┘─│┬", "┏┓┗┛━┃┳")
 BOX, GAP, GUTTER = 30, 2, 2
@@ -61,6 +62,7 @@ def groups(agents, workspaces):
         {
             "pane": agent["pane_id"],
             "status": agent["agent_status"],
+            "agent": agent["agent"],
             "workspace": agent["workspace_id"],
             "space": labels.get(agent["workspace_id"], "?"),
             "title": agent.get("terminal_title_stripped") or agent.get("name") or agent["agent"],
@@ -281,9 +283,12 @@ def base(height):
     return (height - 2, height - 1) if height >= 20 else (max(height - 1, 1), height - 1)
 
 
-def room(width):
-    """Return how wide the text of an opened task is."""
-    return max(min(width - 4, 90), 30)
+def room(width, talk):
+    """Return (how wide the text of an opened task is, where the conversation starts beside it, or 0 to put it below)."""
+    if talk and width >= 140:
+        wide = min((width - 11) // 2, 110)
+        return wide, wide + 7
+    return max(min(width - 4, 120), 30), 0
 
 
 def detail(node, width):
@@ -373,6 +378,15 @@ def spread(lines):
     return found
 
 
+def beside(lines, talk, side, scroll, visible):
+    """Return the spans on screen, the conversation beside the task: they scroll together, each until its own end."""
+    texts = [(y, side - 4, "│", "dim") for y in range(min(max(len(lines), len(talk)), visible))] if side else []
+    for column, start in ((lines, 0), (talk, side)):
+        top = max(min(scroll, len(column) - visible), 0)
+        texts += [(y, start + x, text, style) for y, x, text, style in spread(column[top:top + visible])]
+    return texts
+
+
 def message(node, answer):
     """Return the prompt that brings the user's answer to the coordinator, with what it answers."""
     # Titles and notes can hold text other people wrote (tickets, merge requests), so they go in as marked data.
@@ -394,18 +408,19 @@ def ask(screen, node, styles, answer="", option=""):
         while True:
             height, width = screen.getmaxyx()
             visible, hints = base(height)
-            wide = room(width)
+            wide, side = room(width, node["log"])
+            talk = conversation(node, wide)[1:][:visible] if side else []
             lines = [*detail(node, wide), []]
             if option:
                 lines += [*hang([("accent", f"{ANSWER}  ")], option, wide, "chosen"), []]
             lines.append([("accent", f"{PERSON}  "), ("bold", "Your note" if option else "Your reply")])
             typed = textwrap.wrap(f"❯ {answer}_", wide, drop_whitespace=False)
             shown = (lines + [[("bold", line)] for line in typed])[-visible:]  # keep the reply in view on a small screen
-            left = max((width - wide) // 2, 0)
-            above = max((visible - len(shown)) // 2, 0)
+            left = max((width - side - wide) // 2, 0)
+            above = min(max(visible - max(len(shown), len(talk)), 0), 1)
             screen.erase()
             shown[-1] = [("bold", typed[-1][:-1])]  # the "_" only holds the cursor's place
-            for y, x, text, style in spread(shown):
+            for y, x, text, style in beside(shown, talk, side, 0, visible):
                 if left + x < width - 1:
                     screen.addnstr(above + y, left + x, text, width - 1 - left - x, styles.get(style, 0))
             screen.addnstr(hints, 2, "enter: send to the coordinator · esc: cancel", width - 3, curses.A_DIM)
@@ -426,25 +441,66 @@ def ask(screen, node, styles, answer="", option=""):
         curses.curs_set(0)
 
 
-def tree(teams, others):
-    """Return (node or None, text) rows for the list view."""
+def label(node):
+    """Return the icon and role of an agent, or the program it runs when it has no role."""
+    return node["link"] or f"{SHELL}  {node['agent']}"
 
-    def row(prefix, node):
-        return node, f"{prefix}{node['space']:<12} {node['status']:<8} {node['link']:<16} {node['title']}"
+
+def state(node):
+    """Return (style, icon and name) for what an agent is doing."""
+    return node["status"] if node["status"] in COLORS else "dim", f"{MARKS.get(node['status'], IDLE)}  {node['status']}"
+
+
+def heading(space, nodes):
+    """Return the line above the agents of a workspace that belong to no coordinator."""
+    return [("accent", f"{FOLDER}  "), ("bold", space), ("dim", f"  {len(nodes)}")]
+
+
+def tree(teams, others, width):
+    """Return (node or None, spans) rows for the list view."""
+    nodes = [node for boss, workers in teams for node in (boss, *workers)] + others
+    if not nodes:
+        return []
+    names = min(max(len(label(node)) for node in nodes) + 4, 30, width // 3)  # with the branch before a worker
+    states = max(len(state(node)[1]) for node in nodes)
+    spaces = min(max(len(node["space"]) for node in nodes), 16) if width >= 80 else 0
+    title = max(width - names - states - spaces - 6, 10)
+
+    def row(branch, node, space=""):
+        style, doing = state(node)
+        active = node["status"] in COLORS
+        return node, [
+            ("dim", branch),
+            ("accent" if branch else "chosen", fit(label(node), names - len(branch))),
+            (style, f"  {doing:<{states}}  "),
+            ("bold" if active else "", fit(node["title"], title)),
+            ("dim", "  " + fit(space, spaces) if spaces else ""),
+        ]
+
+    def branches(nodes, home):
+        return [row("└── " if node is nodes[-1] else "├── ", node, node["space"] if node["space"] != home else "") for node in nodes]
 
     rows = []
     for boss, workers in teams:
-        rows.append(row("★ ", boss))
-        rows += [row("  └ " if node is workers[-1] else "  ├ ", node) for node in workers]
+        rows += [(None, [])] if rows else []
+        rows += [row("", boss, boss["space"]), *branches(workers, boss["space"])]
     for space, nodes in groupby(others, key=lambda node: node["space"]):
-        rows.append((None, space))
-        rows += [row("  ", node) for node in nodes]
+        nodes = list(nodes)
+        rows += [(None, [])] if rows else []
+        rows += [(None, heading(space, nodes)), *branches(nodes, space)]
     return rows
 
 
+def box_width(teams, others, width):
+    """Return how wide the boxes of the diagram are: wider while the longest row still fits."""
+    longest = max([len(workers) for _, workers in teams] + [len(list(nodes)) for _, nodes in groupby(others, key=lambda node: node["space"])], default=1)
+    return max(min((width - GUTTER + GAP) // max(longest, 1) - GAP, 44), BOX)
+
+
 def diagram(teams, others, width):
-    """Return (texts as (y, x, text), boxes as (node, y, x)) for the box view."""
-    columns = max((width - GUTTER + GAP) // (BOX + GAP), 1)
+    """Return (texts as (y, x, text, style), boxes as (node, y, x)) for the box view."""
+    size = box_width(teams, others, width)
+    columns = max((width - GUTTER + GAP) // (size + GAP), 1)
     texts, boxes, cells = [], [], {}
 
     def connect(y, x, bit):
@@ -460,33 +516,38 @@ def diagram(teams, others, width):
             connect(y, x, DOWN)
             connect(y + 1, x, UP)
 
-    def box(node, y, x):
+    def box(node, y, x, space="", quiet="dim"):
         boxes.append((node, y, x))
-        role = f" {node['link'][:BOX - 6]} " if node["link"] else ""
-        status = f"{MARKS.get(node['status'], '○')} {node['status']}"
-        inner = BOX - 4
-        texts.append((y, x, f"┌─{role:─<{BOX - 3}}┐"))
-        texts.append((y + 1, x, f"│ {node['title'][:inner]:<{inner}} │"))
-        texts.append((y + 2, x, f"│ {f'{status} · ' + node['space']:<{inner}.{inner}} │"))
-        texts.append((y + 3, x, f"└{'─' * (BOX - 2)}┘"))
+        inner = size - 4
+        name = f" {label(node)[:size - 6]} "
+        style, doing = state(node)
+        edge = style if node["status"] in COLORS else quiet
+        space = space[:max(inner - len(doing) - 2, 0)]
+        for line, spans in enumerate((
+            [(edge, "┌─"), ("chosen", name), (edge, "─" * (size - 3 - len(name)) + "┐")],
+            [(edge, "│"), ("bold" if node["status"] in COLORS else "", f" {fit(node['title'], inner)} "), (edge, "│")],
+            [(edge, "│"), (style, f" {doing}"), ("dim", f"{space:>{inner - len(doing)}} "), (edge, "│")],
+            [(edge, f"└{'─' * (size - 2)}┘")],
+        )):
+            texts.extend((y + line, x + at, text, style) for _, at, text, style in spread([spans]))
 
     def grid(nodes, y, height):
-        return [(node, y + i // columns * height, GUTTER + i % columns * (BOX + GAP)) for i, node in enumerate(nodes)]
+        return [(node, y + i // columns * height, GUTTER + i % columns * (size + GAP)) for i, node in enumerate(nodes)]
 
     bottom = 0
     stems = set()  # where the line out of a coordinator's box starts, on its bottom border
     for boss, workers in teams:
         start = bottom + 1 if bottom else 0
         used = min(len(workers), columns) or 1
-        boss_x = GUTTER + (used * (BOX + GAP) - GAP - BOX) // 2
-        box(boss, start, boss_x)
+        boss_x = GUTTER + (used * (size + GAP) - GAP - size) // 2
+        box(boss, start, boss_x, boss["space"], "accent")
         bottom = start + 4
-        middle = boss_x + BOX // 2
+        middle = boss_x + size // 2
         placed = grid(workers, start + 6, 6)  # two connector lines above each row of workers
         rows = sorted({y for _, y, _ in placed})
         for y in rows:
             bar = y - 2
-            drops = [x + BOX // 2 for _, row, x in placed if row == y]
+            drops = [x + size // 2 for _, row, x in placed if row == y]
             ends = drops + ([middle] if y == rows[0] else [0]) + ([0] if len(rows) > 1 else [])
             across(bar, min(ends), max(ends))
             for x in drops:
@@ -497,15 +558,16 @@ def diagram(teams, others, width):
             down(middle, start + 3, rows[0] - 2)
             down(0, rows[0] - 2, rows[-1] - 2)
             for node, y, x in placed:
-                box(node, y, x)
+                box(node, y, x, node["space"] if node["space"] != boss["space"] else "")
             bottom = rows[-1] + 4
     for space, nodes in groupby(others, key=lambda node: node["space"]):
+        nodes = list(nodes)
         bottom += 1 if bottom else 0
-        texts.append((bottom, GUTTER, space))
-        for node, y, x in grid(list(nodes), bottom + 1, 4):
+        texts += [(bottom, GUTTER + x, text, style) for _, x, text, style in spread([heading(space, nodes)])]
+        for node, y, x in grid(nodes, bottom + 1, 4):
             box(node, y, x)
             bottom = y + 4
-    texts += [(y, x, "┬" if (y, x) in stems else LINES[bits]) for (y, x), bits in cells.items()]
+    texts += [(y, x, "┬" if (y, x) in stems else LINES[bits], "accent") for (y, x), bits in cells.items()]
     return texts, boxes
 
 
@@ -581,14 +643,14 @@ def main(screen):
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
                 agents, workspaces, found, tasks, out, failure = [], [], ([], []), [], {}, f"herdr failed: {error}"
         view = view or "diagram"
-        following = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]
-        footer = failure or f"tab: {following} · arrows: move · enter: {'open' if view == 'tasks' else 'jump'} · q: close"
+        before, after = (VIEWS[(VIEWS.index(view) + step) % len(VIEWS)] for step in (-1, 1))
+        footer = failure or f"tab: {after} · shift+tab: {before} · arrows: move · enter: {'open' if view == 'tasks' else 'jump'} · q: close"
         as_diagram = view == "diagram"
         if as_diagram:
             texts, boxes = diagram(*found, width - 1)
         else:
-            rows = board(tasks, agents, workspaces, width - 2, out) if view == "tasks" else tree(*found)
-            texts = spread([line for _, line in rows]) if view == "tasks" else [(y, 0, line) for y, (_, line) in enumerate(rows)]
+            rows = board(tasks, agents, workspaces, width - 2, out) if view == "tasks" else tree(*found, width - 2)
+            texts = spread([line for _, line in rows])
             boxes = [(node, y, 0) for y, (node, _) in enumerate(rows) if node]
         shown = next((node for node, _, _ in boxes if opened and node.get("key") == opened), None)
         if shown:
@@ -597,47 +659,47 @@ def main(screen):
                 if asked and (asked[-1] or draft):  # there was something to answer
                     notice = "The question changed, read it again."
                 asked, choice, draft, scroll = question, -1, "", 0
-            lines = detail(shown, room(width))
+            wide, side = room(width, shown["log"])
+            lines, talk = detail(shown, wide), conversation(shown, wide)
+            body = len(lines)
             if shown["options"]:
-                lines += choices(shown, choice, room(width))[0]
-            lines += conversation(shown, room(width))
-            texts, boxes = spread(lines), []
+                lines += choices(shown, choice, wide)[0]
+            lines, talk = (lines, talk[1:]) if side else (lines + talk, [])
+            longest = max(len(lines), len(talk))
+            scroll = max(min(scroll, longest - visible), 0)
+            seen = max(min(scroll, len(lines) - visible), 0)  # how far the task itself is scrolled
+            texts, boxes = beside(lines, talk, side, scroll, visible), []
             footer = (f"enter: send {choice + 1} · " if 0 <= choice < len(shown["options"]) else "enter: type · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
-            if len(lines) > visible:
+            if longest > visible:
                 footer += "wheel/space/b: scroll · "
             footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
-        span = 4 if as_diagram else 1  # lines per entry
+        span, size = (4, box_width(*found, width - 1)) if as_diagram else (1, width)  # lines and columns per entry
         top = max(boxes[index][1] + span - visible, 0) if boxes else 0
-        if shown:
-            top = scroll = max(min(scroll, len(lines) - visible), 0)
-        # Center the content; once it is taller than the popup, scroll instead.
-        wide = room(width) if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
+        # Center the content sideways, and the diagram also up and down; once it is taller than the popup, scroll instead.
+        full = side + wide if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
         tall = max((y + 1 for y, *_ in texts), default=0)
-        left, above = max((width - wide) // 2, 0), max((visible - tall) // 2, 0)
+        left, above = max((width - full) // 2, 0), max(visible - tall, 0)
+        above = above // 2 if as_diagram and not shown else min(above, 1)  # text starts at the top
 
         spinning = any(SPIN[0] in text for _, _, text, *_ in texts)
         turn = SPIN[int(time.monotonic() * 10) % len(SPIN)]
         screen.erase()
-        for y, x, text, *style in texts:
+        for y, x, text, style in texts:
             text = text.replace(SPIN[0], turn)
             if not (top <= y < top + visible and x + left < width - 1):
                 continue
-            attr = styles.get(style[0], 0) if style else 0
-            for number, (node, by, bx) in enumerate(boxes):
-                inside = by <= y < by + span and (not as_diagram or bx <= x < bx + BOX)
-                if inside and style:
-                    attr = accent | curses.A_REVERSE if number == index else attr
-                elif inside:
-                    attr = colors.get(node["status"], 0)
-                    if number == index:
-                        text = text.translate(HEAVY)
-                        attr |= curses.A_BOLD if as_diagram else curses.A_REVERSE
+            attr = styles.get(style, 0)
+            if boxes and boxes[index][1] <= y < boxes[index][1] + span and boxes[index][2] <= x < boxes[index][2] + size:
+                if not as_diagram or style == "chosen":  # the whole row, or the name on the box
+                    attr = accent | curses.A_REVERSE
+                elif text[0] in "┌┐└┘─│┬":
+                    text, attr = text.translate(HEAVY), styles["chosen"]
             screen.addnstr(y - top + above, x + left, text, width - 1 - x - left, attr)
-        if not texts:
-            screen.addnstr(0, 0, "Nothing waiting on you", width - 1)
+        if not texts and not failure:
+            screen.addnstr(1, 2, "No agents are running.", width - 3)
         screen.addnstr(hints, 2, notice or footer, width - 3, curses.A_BOLD if notice else curses.A_DIM)
 
         screen.timeout(100 if spinning else 2000)
@@ -664,17 +726,18 @@ def main(screen):
                 scroll += wheel * 3 or page or step
                 continue
             if step or 0 <= number < count > 1:
-                body = len(detail(shown, room(width)))
-                before = choice
+                previous = choice
                 if step:
-                    choice, scroll = step_through(choice, step, count, scroll, body + choices(shown, choice, room(width))[1])
-                    if choice == before:
+                    choice, moved = step_through(choice, step, count, seen, body + choices(shown, choice, wide)[1])
+                    scroll += moved - seen
+                    if choice == previous:
                         continue
                 else:
                     choice = number
                 draft = ""
-                _, first, last = choices(shown, choice, room(width))
-                scroll = min(max(scroll, body + last - visible), body + first)  # keep the chosen answer in view
+                _, first, last = choices(shown, choice, wide)
+                target = min(max(seen, body + last - visible), body + first)  # keep the chosen answer in view
+                scroll = scroll if target == seen else target
                 continue
         option = shown["options"][choice] if shown and 0 <= choice < len(shown["options"]) and not draft else ""
         note = key == ord("\t") and option
@@ -705,7 +768,9 @@ def main(screen):
         if key in (ord("q"), 27):
             return
         if key in (ord("\t"), ord("v")):
-            view = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)]
+            view = after
+        elif key == curses.KEY_BTAB:
+            view = before
         if not keys and not shown:
             continue
         if key in (ord("h"), ord("j"), ord("k"), ord("l"), curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_UP, curses.KEY_RIGHT):
