@@ -18,6 +18,7 @@ WAITING = ("blocked", "done")  # also the display order
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"  # the first one marks work in progress; main() turns it
 MARKS = {"blocked": "\uf059", "done": "\uf058", "working": SPIN[0]}  # question, check
 IDLE, SHELL, FOLDER = "\uf10c", "\uf120", "\uf07c"
+TASKS_ICON, EMPTY, HAND = "\uf0ae", "\uf244", "\uf256"  # list, empty battery, raised hand
 COLORS = {"blocked": curses.COLOR_RED, "done": curses.COLOR_GREEN, "working": curses.COLOR_YELLOW}
 HEAVY = str.maketrans("┌┐└┘─│┬", "┏┓┗┛━┃┳")
 BOX, GAP, GUTTER = 30, 2, 2
@@ -587,13 +588,12 @@ def move(boxes, index, key):
     return min(candidates, key=lambda i: abs(boxes[i][2] - x))
 
 
-def summary(agents, late=(), out=()):
-    """Return the tab bar text, or "" so Herdr hides the widget."""
+def summary(agents, late=(), out=(), asked=0):
+    """Return the tab bar text: the tasks icon, then an icon and a number for each thing to look at."""
     statuses = [agent["agent_status"] for agent in agents]
     empty = sum(task["worker"] in out for task in late)
-    counts = ((empty, "out of usage"), (len(late) - empty, "stalled"))
-    parts = [f"⚠ {count} {what}" for count, what in counts if count]
-    return " · ".join(parts + [f"{statuses.count(status)} {status}" for status in WAITING if status in statuses])
+    counts = ((STATUS_ICONS["needs-you"], asked), (EMPTY, empty), (WARN, len(late) - empty), (HAND, statuses.count("blocked")), (STATUS_ICONS["done"], statuses.count("done")))
+    return "  ".join([TASKS_ICON, *(f"{icon} {count}" for icon, count in counts if count)])
 
 
 def report():
@@ -601,7 +601,8 @@ def report():
     agents, tasks = herdr("agent", "list")["agents"], read_tasks()
     late, news = stalled(tasks, agents, time.time())
     out = limits(late, agents)
-    print(summary(agents, late, out), flush=True)
+    asked = sum(task["status"] == "needs-you" for task in answered(tasks, agents, time.time()))
+    print(summary(agents, late, out, asked), flush=True)
     for task in news:
         state = out.get(task["worker"]) or progress(task, agents)[2]
         herdr("notification", "show", f"Task stopped: {task['task'][:60]}", "--body", f"{task['worker']} {state}. Open the task list to see it.".strip(), "--sound", "request")

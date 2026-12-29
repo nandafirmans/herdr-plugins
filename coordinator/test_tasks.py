@@ -220,7 +220,7 @@ class TasksTest(unittest.TestCase):
             self.assertEqual(stalled([task], [boss, busy], 85), ([], []))
             self.assertEqual(stalled([task], [boss, idle], 90), ([], []))  # a new stop starts a new wait
             self.assertEqual(stalled([task], [boss, idle], 160), ([task], [task]))
-        self.assertEqual(summary([{"agent_status": "done"}], [task]), "⚠ 1 stalled · 1 done")
+        self.assertEqual(summary([{"agent_status": "done"}], [task]), "\uf0ae  \uf071 1  \uf058 1")
 
     def test_an_answered_task_is_in_progress_until_the_coordinator_takes_it(self):
         row = "| 4 | needs-you | Avatar | Skip it? | dev-3 | boss | 2026-12-29 10:02 | Why | Skip<br>Push | {log} |\n"
@@ -286,12 +286,12 @@ class TasksTest(unittest.TestCase):
         node, line = next(row for row in board([task], agents, SPACES, 130, out) if row[0])
         self.assertIn("tester-3 out of usage", plain([line])[0])
         self.assertIn("tester-3 out of usage, resets 7pm (Asia/Jakarta)", " ".join(plain(detail(node, 90))))
-        self.assertEqual(summary([], [task, task | {"worker": "dev-1"}], out), "⚠ 1 out of usage · ⚠ 1 stalled")
+        self.assertEqual(summary([], [task, task | {"worker": "dev-1"}], out), "\uf0ae  \uf244 1  \uf071 1")
 
-    def test_summary_counts_waiting_and_is_empty_otherwise(self):
+    def test_summary_counts_waiting_and_is_only_the_icon_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]
-        self.assertEqual(summary(agents), "1 blocked · 2 done")
-        self.assertEqual(summary([{"agent_status": "working"}]), "")
+        self.assertEqual(summary(agents, asked=3), "\uf0ae  \uf059 3  \uf256 1  \uf058 2")
+        self.assertEqual(summary([{"agent_status": "working"}]), "\uf0ae")
 
 
 if __name__ == "__main__":
