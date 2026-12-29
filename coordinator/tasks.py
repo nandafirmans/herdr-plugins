@@ -21,10 +21,11 @@ BOX, GAP, GUTTER = 30, 2, 2
 VIEWS = ("tasks", "diagram", "tree")
 # The coordinator skill's task.py writes this table.
 TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
-FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options")
+FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options", "log")
 BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
+ICONS = {"dev": "\uf121", "rev": "\uf06e"}  # by worker name; the skill uses the same ones
 PATIENCE = 60  # seconds a task may stand still before the user is told
 SECTIONS = {"needs-you": "NEEDS YOU", "doing": "DOING", "todo": "TO DO", "done": "DONE, LAST 7 DAYS"}
 TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
@@ -86,7 +87,8 @@ def relabel(agents, tasks):
             if agent["pane_id"] in bosses:
                 tokens = tokens | {"link": "\uf0e8  coordinator"}
             elif agent.get("name") in owners:
-                tokens = tokens | {"link": agent["name"], "boss": owners[agent["name"]]}
+                icon = ICONS.get(agent["name"].split("-")[0], "\uf007")
+                tokens = tokens | {"link": f"{icon}  {agent['name']}", "boss": owners[agent["name"]]}
         found.append(agent | {"tokens": tokens})
     return found
 
@@ -141,7 +143,7 @@ def board(tasks, agents, workspaces, width):
             last = task["updated"] if status == "done" else f"⚠ {task['worker']} {state}".replace("  ", " ") if stale else task["worker"]
             note = max(width - title - 48, 10)
             mark = SPIN[0] if status == "doing" and not stale else " "
-            text = f"{mark} {task['task'][:title]:<{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
+            text = f"{mark} {task['id'] + '. ' + task['task']:<{title}.{title}}  {task['note'][:note]:<{note}}  {last[:26]:<26}  {space[:14]}"
             # The user answers the coordinator; only a running task leads to its worker, to watch it.
             target = (worker or boss) if status == "doing" else (boss or worker)
             pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
@@ -149,7 +151,7 @@ def board(tasks, agents, workspaces, width):
             about = {"Status": heading.split(",")[0].lower(), "Note": task["note"], "Worker": f"{task['worker']} ({state})" if task["worker"] else "none"}
             about |= {"Coordinator": space or "gone", "Updated": task["updated"]}
             options = [option for option in task["options"].split(BREAK) if option] if boss else []
-            rows.append(({"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": color, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options}, text))
+            rows.append(({"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": color, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options, "log": task["log"]}, text))
     return rows or [(None, "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")]
 
 
@@ -163,6 +165,17 @@ def detail(node, width):
         lines.append("")
         for line in node["details"].split(BREAK):
             lines += textwrap.wrap(line, width) or [""]
+    return lines
+
+
+def conversation(node, width):
+    """Return the lines showing what the user and the coordinator said about one task, oldest first."""
+    width = max(min(width, 90), 30)
+    lines = ["", "Conversation:"] if node["log"] else []
+    for entry in filter(None, node["log"].split(BREAK)):
+        when, (who, _, words) = entry[5:16], entry[17:].partition(": ")
+        start = f"{when}  {'You' if who == 'You' else 'Coord':<7}"
+        lines += textwrap.wrap(words, width, initial_indent=start, subsequent_indent=" " * len(start)) or [start]
     return lines
 
 
@@ -344,6 +357,10 @@ def report():
     for task in news:
         state = progress(task, agents)[2]
         herdr("notification", "show", f"Task stopped: {task['task'][:60]}", "--body", f"{task['worker']} {state}. Open the task list to see it.".strip(), "--sound", "request")
+    for agent, known in zip(agents, relabel(agents, tasks)):  # the sidebar only shows labels Herdr has
+        if known["tokens"] != (agent.get("tokens") or {}):
+            labels = [part for name in ("link", "boss") if name in known["tokens"] for part in ("--token", f"{name}={known['tokens'][name]}")]
+            herdr("pane", "report-metadata", agent["pane_id"], "--source", "coordinator", *labels)
 
 
 def main(screen):
@@ -391,6 +408,7 @@ def main(screen):
                 answers, first, last = choices(shown, choice, width - 4)
                 marked = range(len(lines) + first, len(lines) + last)
                 lines += answers
+            lines += conversation(shown, width - 4)
             texts, boxes = [(y, 0, line) for y, line in enumerate(lines)], []
             footer = ("enter: send · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
             if len(lines) > height - 1:

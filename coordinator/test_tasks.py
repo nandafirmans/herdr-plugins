@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import tasks as popup
-from tasks import FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, noted, relabel, stalled, summary, tree
+from tasks import conversation, FIELDS, SPIN, board, choices, detail, diagram, groups, message, move, noted, relabel, stalled, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -85,7 +85,7 @@ class TasksTest(unittest.TestCase):
         self.assertNotIn("Old", text)
         order = [text.index(word) for word in ("NEEDS YOU (1)", "Approve", "DOING (3)", "DONE", "Shipped")]
         self.assertEqual(order, sorted(order))
-        lines = {line.strip(f" {SPIN}").split()[0]: (node, line) for node, line in found if node}
+        lines = {line.strip(f" {SPIN}").split()[1]: (node, line) for node, line in found if node}
         self.assertNotIn("⚠", lines["Running"][1])
         self.assertIn("⚠ dev-2 idle", lines["Stopped"][1])
         self.assertEqual([line for _, line in found if SPIN[0] in line], [lines["Running"][1]])
@@ -101,10 +101,10 @@ class TasksTest(unittest.TestCase):
     def test_detail_shows_the_whole_task(self):
         note = "push the merges, " * 12 + "then close the ticket"
         row = ("7", "needs-you", "A title far longer than its column " * 3, note, "dev-1", "boss", "2026-12-28 17:10", "Done: x<br><br>Need: y", "Merge it<br>Wait")
-        node = next(node for node, _ in board([dict(zip(FIELDS, row))], [], SPACES, 100) if node)
+        node = next(node for node, _ in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row))], [], SPACES, 100) if node)
         self.assertEqual(node["options"], [])  # nobody to send an answer to
         boss = agent("boss", "idle", "coordinator")
-        node = next(node for node, _ in board([dict(zip(FIELDS, row))], [boss], SPACES, 100) if node)
+        node = next(node for node, _ in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row))], [boss], SPACES, 100) if node)
         lines = detail(node, 60)
         self.assertTrue(all(len(line) <= 60 for line in lines))
         text = " ".join(" ".join(lines).split())
@@ -138,11 +138,30 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(noted("Opened by hand", "http://x/7"), "Opened by hand (my note: http://x/7)")
         self.assertEqual(noted("Opened by hand", ""), "")  # cancelled: nothing is sent
 
+    def test_conversation_shows_who_said_what(self):
+        node = {"log": "2026-12-29 09:10 You: Fix: page 1<br>2026-12-29 09:14 Coordinator: dev-1 is fixing it, and this goes on"}
+        self.assertEqual(
+            conversation(node, 40),
+            ["", "Conversation:", "12-29 09:10  You    Fix: page 1", "12-29 09:14  Coord  dev-1 is fixing it,", " " * 20 + "and this goes on"],
+        )
+        self.assertEqual(conversation({"log": ""}, 40), [])
+
     def test_a_pipe_in_a_task_is_shown_as_written(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(popup, "TASKS", Path(folder) / "tasks.md"):
             popup.TASKS.write_text("| 1 | doing | T-1 &#124; Fix | n | dev-1 | a | 2026-12-28 17:10 | run a &#124; b | Ship &#124; it<br>Wait |\n")
             [task] = popup.read_tasks()
         self.assertEqual((task["task"], task["details"], task["options"]), ("T-1 | Fix", "run a | b", "Ship | it<br>Wait"))
+
+    def test_missing_labels_are_put_back_once(self):
+        task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "todo", "worker": "dev-1", "coordinator": "a"}
+        bare = [agent("a", "idle") | {"tokens": None}, agent("b", "idle") | {"name": "dev-1", "tokens": None}, agent("c", "idle")]
+        for agents, writes in ((bare, 2), (relabel(bare, [task]), 0)):
+            with mock.patch.object(popup, "herdr", return_value={"agents": agents}) as herdr, mock.patch.object(popup, "read_tasks", return_value=[task]):
+                with mock.patch.object(popup, "stalled", return_value=([], [])), mock.patch("builtins.print"):
+                    popup.report()
+            calls = [call.args for call in herdr.call_args_list if call.args[1] == "report-metadata"]
+            self.assertEqual(len(calls), writes)
+        self.assertEqual(relabel(bare, [task])[1]["tokens"], {"link": "\uf121  dev-1", "boss": "a"})
 
     def test_a_task_standing_still_is_told_once(self):
         task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "doing", "worker": "dev-1", "coordinator": "boss"}
