@@ -41,6 +41,7 @@ TICKET = re.compile(r"([A-Z]{2,}-[\d-]*\d) +(.+)")
 # How Claude Code, Codex and OMP say that a plan has run out, at the start of a line, and when it comes back.
 LIMIT = re.compile(r"^\W*(?:Error: )?(?:Codex error event: )?(?:You(?:'ve|’ve| have) hit your .*\blimit|You(?:'re|’re| are) out of (?:extra )?usage|(?:The )?usage limit (?:has been )?reached)", re.I)
 RESET = re.compile(r"\b(resets|try again) (.+?)\.?$", re.I)
+URL = re.compile(r"https?://[^\s<>\"'`]*[^\s<>\"'`.,;:!?)\]]")  # without the punctuation after it
 PATIENCE = 60  # seconds a task may stand still before the user is told
 SECTIONS = {"needs-you": "Needs you", "doing": "In progress", "todo": "To do", "done": "Done, last 7 days"}
 TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
@@ -299,11 +300,48 @@ def board(tasks, agents, workspaces, width, out={}):
     return rows
 
 
+def linked(text, lines, style):
+    """Return the spans of each wrapped line of the text; a link, also one cut over lines, has its whole address as style."""
+    urls, at, found = list(URL.finditer(text)), 0, []
+    for line in lines:
+        start = max(text.find(line, at), at)
+        at = start + len(line)
+        spans, done = [], start
+        for url in urls:
+            first, last = max(url.start(), start), min(url.end(), at)
+            if first < last:
+                spans += [(style, text[done:first])] if done < first else []
+                spans.append((url[0], text[first:last]))
+                done = last
+        found.append(spans + [(style, line[done - start:])] if done < at or not spans else spans)
+    return found
+
+
 def hang(lead, text, width, style=""):
     """Return lines of (style, text) spans: the text wrapped beside the lead spans, which stand on its first line."""
     indent = sum(len(part) for _, part in lead)
-    first, *rest = textwrap.wrap(text, max(width - indent, 10), break_on_hyphens=False) or [""]
-    return [[*lead, (style, first)], *([("", " " * indent), (style, line)] for line in rest)]
+    text = re.sub(r"\s", " ", text)  # as textwrap does, so that its lines are found in the text
+    first, *rest = linked(text, textwrap.wrap(text, max(width - indent, 10), break_on_hyphens=False) or [""], style)
+    return [[*lead, *first], *([("", " " * indent), *line] for line in rest)]
+
+
+def look(styles, style):
+    """Return the screen attribute of a span's style."""
+    return styles["link"] if style.startswith("http") else styles.get(style, 0)
+
+
+def link_at(texts, y, x):
+    """Return the address of the link at this place among the spans, or ""."""
+    return next((style for row, start, text, style in texts if row == y and start <= x < start + len(text) and style.startswith("http")), "")
+
+
+def browse(url):
+    """Open the link in the browser and return what to tell the user."""
+    try:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as error:
+        return f"Link not opened: {error}"
+    return f"Opening {url}"
 
 
 def clock(stamp):
@@ -461,9 +499,10 @@ def ask(screen, node, styles, answer="", option=""):
             above = min(max(visible - max(len(shown), len(talk)), 0), 1)
             screen.erase()
             shown[-1] = [("bold", typed[-1][:-1])]  # the "_" only holds the cursor's place
-            for y, x, text, style in beside(shown, talk, side, 0, visible):
+            texts = beside(shown, talk, side, 0, visible)
+            for y, x, text, style in texts:
                 if left + x < width - 1:
-                    screen.addnstr(above + y, left + x, text, width - 1 - left - x, styles.get(style, 0))
+                    screen.addnstr(above + y, left + x, text, width - 1 - left - x, look(styles, style))
             screen.addnstr(hints, 2, "enter: send to the coordinator · esc: cancel", width - 3, curses.A_DIM)
             screen.move(above + len(shown) - 1, min(left + len(typed[-1]) - 1, width - 1))
             key = screen.get_wch()
@@ -475,6 +514,11 @@ def ask(screen, node, styles, answer="", option=""):
                 answer = answer[:-1]
             elif key == "\x15":  # ctrl+u
                 answer = ""
+            elif key == curses.KEY_MOUSE:
+                with suppress(curses.error):
+                    _, x, y, _, button = curses.getmouse()
+                    if button & curses.BUTTON1_PRESSED and (url := link_at(texts, y - above, x - left)):
+                        browse(url)
             elif isinstance(key, str) and key.isprintable():
                 answer += key
     finally:
@@ -659,16 +703,16 @@ def main(screen):
     curses.set_escdelay(25)
     curses.mouseinterval(0)
     wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)  # older curses, as on some Macs, lacks it
-    curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)
+    curses.mousemask(curses.BUTTON1_PRESSED | curses.BUTTON4_PRESSED | wheel_down)
     colors = {}
     for pair, (status, color) in enumerate(COLORS.items(), 1):
         curses.init_pair(pair, color, -1)
         colors[status] = curses.color_pair(pair)
     curses.init_pair(len(COLORS) + 1, curses.COLOR_BLUE, -1)  # generated themes keep their main, readable color here
     accent = curses.color_pair(len(COLORS) + 1)
-    styles = colors | {"accent": accent, "chosen": accent | curses.A_BOLD, "bold": curses.A_BOLD, "dim": curses.A_DIM}
+    styles = colors | {"accent": accent, "chosen": accent | curses.A_BOLD, "bold": curses.A_BOLD, "dim": curses.A_DIM, "link": accent | curses.A_UNDERLINE}
     loaded = None  # when the data was read; it is read again every 2s
-    selected, view, opened, notice, draft, choice, scroll, asked = None, None, None, "", "", -1, 0, None  # opened: key of the task shown in full
+    selected, view, opened, notice, draft, choice, scroll, asked, turns = None, None, None, "", "", -1, 0, None, 0  # opened: key of the task shown in full
     while True:
         height, width = screen.getmaxyx()
         visible, hints = base(height)
@@ -711,9 +755,12 @@ def main(screen):
             scroll = max(min(scroll, longest - visible), 0)
             seen = max(min(scroll, len(lines) - visible), 0)  # how far the task itself is scrolled
             texts, boxes = beside(lines, talk, side, scroll, visible), []
+            urls = list(dict.fromkeys(style for line in lines + talk for style, _ in line if style.startswith("http")))
             footer = (f"enter: send {choice + 1} · " if 0 <= choice < len(shown["options"]) else "enter: type · " if choice >= 0 else "") + ("tab: add a note · " if 0 <= choice < len(shown["options"]) and not draft else "") + "↑↓/number: choose · " if shown["options"] else "enter: reply · " if shown["boss"] else ""
             if longest > visible:
                 footer += "wheel/space/b: scroll · "
+            if urls:
+                footer += "click/o: open link · "
             footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
@@ -733,7 +780,7 @@ def main(screen):
             text = text.replace(SPIN[0], turn)
             if not (top <= y < top + visible and x + left < width - 1):
                 continue
-            attr = styles.get(style, 0)
+            attr = look(styles, style)
             if boxes and boxes[index][1] <= y < boxes[index][1] + span and boxes[index][2] <= x < boxes[index][2] + size:
                 if not as_diagram or style == "chosen":  # the whole row, or the name on the box
                     attr = accent | curses.A_REVERSE
@@ -752,13 +799,19 @@ def main(screen):
         wheel = 0
         if key == curses.KEY_MOUSE:
             try:
-                button = curses.getmouse()[4]
+                _, x, y, _, button = curses.getmouse()
             except curses.error:
                 continue
+            if button & curses.BUTTON1_PRESSED and shown and (url := link_at(texts, y - above, x - left)):
+                notice = browse(url)
             wheel = 1 if button & wheel_down else -1 if button & curses.BUTTON4_PRESSED else 0
             if not wheel:
                 continue
             key = curses.KEY_DOWN if wheel > 0 else curses.KEY_UP
+        if shown and key == ord("o") and urls:
+            notice = browse(urls[turns % len(urls)])  # with several links, each press opens the next one
+            turns += 1
+            continue
         if shown:
             count = len(shown["options"]) + 1
             step = {curses.KEY_DOWN: 1, ord("j"): 1, curses.KEY_UP: -1, ord("k"): -1}.get(key, 0)
@@ -822,7 +875,7 @@ def main(screen):
         node = shown or boxes[index][0]
         pane = node["pane"]
         if enter and "about" in node and not shown:
-            opened, asked, scroll = selected, None, 0
+            opened, asked, scroll, turns = selected, None, 0, 0
         elif (enter or shown) and pane:
             try:
                 herdr("agent", "focus", pane)

@@ -212,6 +212,18 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(rows[3], {16: "│", 20: "talk 8"})
         self.assertEqual(popup.beside(lines, [], 0, 0, 4), popup.spread(lines))
 
+    def test_a_link_opens_whole_from_every_line_it_is_cut_over(self):
+        url = "https://git.example.com/group/project/-/merge_requests/10869"
+        text = f"Draft {url}, then  (see http://x/7). Done"
+        for width in range(14, 90):
+            lines = popup.hang([("accent", "Done  ")], text, width)
+            self.assertEqual({style for line in lines for style, _ in line if style.startswith("http")}, {url, "http://x/7"})
+            self.assertEqual("".join(part for line in lines for style, part in line if style == url), url)
+            self.assertEqual("".join(plain(lines)).replace(" ", ""), ("Done" + text).replace(" ", ""))
+        lines = popup.hang([("accent", "Done  ")], text, 30)
+        texts = popup.spread(lines)
+        self.assertEqual([popup.link_at(texts, 0, 12), popup.link_at(texts, 1, 6), popup.link_at(texts, 0, 8), popup.link_at(texts, 1, 2)], [url, url, "", ""])
+
     def test_a_note_goes_with_the_chosen_option(self):
         self.assertEqual(noted("Opened by hand", "http://x/7"), "Opened by hand (my note: http://x/7)")
         self.assertEqual(noted("Opened by hand", ""), "")  # cancelled: nothing is sent
