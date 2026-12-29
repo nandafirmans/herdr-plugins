@@ -16,6 +16,7 @@ from itertools import groupby
 from pathlib import Path
 
 WAITING = ("blocked", "done")  # also the display order
+WHEEL_DOWN = getattr(curses, "BUTTON5_PRESSED", 0)  # older curses, as on some Macs, lacks it
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"  # the first one marks work in progress; main() turns it
 MARKS = {"blocked": "\uf059", "done": "\uf058", "working": SPIN[0]}  # question, check
 IDLE, SHELL, FOLDER, CHIP = "\uf10c", "\uf120", "\uf07c", "\uf2db"
@@ -362,6 +363,17 @@ def clock(stamp):
     return f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when.day} {when:%b %H:%M}"
 
 
+def presses():
+    """Return (x, y, button) for each press and wheel turn since the last call: curses announces those that came together once."""
+    found = []
+    with suppress(curses.error):  # raised when none is left
+        while True:
+            _, x, y, _, button = curses.getmouse()
+            if button & (curses.BUTTON1_PRESSED | curses.BUTTON4_PRESSED | WHEEL_DOWN):
+                found.append((x, y, button))
+    return found
+
+
 def base(height):
     """Return (lines above the key hints, the line of the hints), with an empty line above them unless the popup is small."""
     return (height - 2, height - 1) if height >= 20 else (max(height - 1, 1), height - 1)
@@ -448,6 +460,15 @@ def choices(node, choice, width):
     return lines, first, last
 
 
+def answer_at(node, line, width):
+    """Return the number, from 0, of the answer shown on this line of the choices, or -1."""
+    for number in range(len(node["options"]) + 1):
+        _, first, last = choices(node, number, width)
+        if first <= line < last:
+            return number
+    return -1
+
+
 def step_through(choice, step, count, scroll, first):
     """Return (choice, scroll) after an arrow key: it moves between the answers, and scrolls where there is no next one."""
     if step > 0 and choice == count - 1 or step < 0 and (choice <= 0 or scroll > first):  # or the chosen answer is out of view above
@@ -524,8 +545,7 @@ def ask(screen, node, styles, answer="", option=""):
             elif key == "\x15":  # ctrl+u
                 answer = ""
             elif key == curses.KEY_MOUSE:
-                with suppress(curses.error):
-                    _, x, y, _, button = curses.getmouse()
+                for x, y, button in presses():
                     if button & curses.BUTTON1_PRESSED and (url := link_at(texts, y - above, x - left)):
                         browse(url)
             elif isinstance(key, str) and key.isprintable():
@@ -666,6 +686,20 @@ def diagram(teams, others, width):
     return texts, boxes
 
 
+def box_at(boxes, y, x, span, size):
+    """Return the index of the box, or the row of a list, at this place, or -1."""
+    return next((i for i, (_, top, left) in enumerate(boxes) if top <= y < top + span and left <= x < left + size), -1)
+
+
+def follow(top, y, span, visible, tall):
+    """Return the first line to show: the same as before, unless the selected entry would be out of view."""
+    if y < top:
+        top = y - 2  # with the line that heads it
+    elif y + span > top + visible:
+        top = y + span - visible
+    return max(min(top, tall - visible), 0)
+
+
 def move(boxes, index, key):
     """Return the index of the box an arrow key moves to."""
     if key in (ord("h"), curses.KEY_LEFT):
@@ -711,8 +745,9 @@ def main(screen):
     curses.use_default_colors()
     curses.set_escdelay(25)
     curses.mouseinterval(0)
-    wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)  # older curses, as on some Macs, lacks it
-    curses.mousemask(curses.BUTTON1_PRESSED | curses.BUTTON4_PRESSED | wheel_down)
+    # Releases too, though nothing uses them: one that is not asked for swallows the next key.
+    buttons = [getattr(curses, f"BUTTON{number}_{action}") for number in (1, 2, 3) for action in ("PRESSED", "RELEASED")]
+    curses.mousemask(sum(buttons) | curses.BUTTON4_PRESSED | WHEEL_DOWN)
     colors = {}
     for pair, (status, color) in enumerate(COLORS.items(), 1):
         curses.init_pair(pair, color, -1)
@@ -721,7 +756,7 @@ def main(screen):
     accent = curses.color_pair(len(COLORS) + 1)
     styles = colors | {"accent": accent, "chosen": accent | curses.A_BOLD, "bold": curses.A_BOLD, "dim": curses.A_DIM, "link": accent | curses.A_UNDERLINE}
     loaded = None  # when the data was read; it is read again every 2s
-    selected, view, opened, notice, draft, choice, scroll, asked, turns = None, None, None, "", "", -1, 0, None, 0  # opened: key of the task shown in full
+    selected, view, opened, notice, draft, choice, scroll, asked, turns, start, mouse = None, None, None, "", "", -1, 0, None, 0, 0, []  # opened: key of the task shown in full
     while True:
         height, width = screen.getmaxyx()
         visible, hints = base(height)
@@ -775,10 +810,12 @@ def main(screen):
         index = keys.index(selected) if selected in keys else 0
 
         span, size = (TALL, box_width(*found, width - 1)) if as_diagram else (1, width)  # lines and columns per entry
-        top = max(boxes[index][1] + span - visible, 0) if boxes else 0
         # Center the content sideways, and the diagram also up and down; once it is taller than the popup, scroll instead.
         full = side + wide if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
         tall = max((y + 1 for y, *_ in texts), default=0)
+        if boxes:
+            start = follow(start, boxes[index][1], span, visible, tall)
+        top = start if boxes else 0
         left, above = max((width - full) // 2, 0), max(visible - tall, 0)
         above = above // 2 if as_diagram and not shown else min(above, 1)  # text starts at the top
 
@@ -801,22 +838,37 @@ def main(screen):
         screen.addnstr(hints, 2, notice or footer, width - 3, curses.A_BOLD if notice else curses.A_DIM)
 
         screen.timeout(100 if spinning else 2000)
-        key = screen.getch()
+        key = curses.KEY_MOUSE if mouse else screen.getch()
         enter = key in (ord("\n"), curses.KEY_ENTER)
         if key != -1:
             notice = ""
         wheel = 0
         if key == curses.KEY_MOUSE:
-            try:
-                _, x, y, _, button = curses.getmouse()
-            except curses.error:
+            mouse += presses()
+            if not mouse:
                 continue
-            if button & curses.BUTTON1_PRESSED and shown and (url := link_at(texts, y - above, x - left)):
-                notice = browse(url)
-            wheel = 1 if button & wheel_down else -1 if button & curses.BUTTON4_PRESSED else 0
-            if not wheel:
+            x, y, button = mouse.pop(0)
+            wheel = 1 if button & WHEEL_DOWN else -1 if button & curses.BUTTON4_PRESSED else 0
+            if wheel:
+                key = curses.KEY_DOWN if wheel > 0 else curses.KEY_UP
+            elif not button & curses.BUTTON1_PRESSED or not 0 <= y - above < visible:
                 continue
-            key = curses.KEY_DOWN if wheel > 0 else curses.KEY_UP
+            elif shown:
+                if url := link_at(texts, y - above, x - left):
+                    notice = browse(url)
+                    continue
+                clicked = answer_at(shown, y - above + seen - body, wide) if shown["options"] and 0 <= x - left < wide else -1
+                if clicked in (-1, choice):  # a click only picks an answer; Enter sends it
+                    continue
+                key = ord("1") + clicked
+            else:
+                clicked = box_at(boxes, y - above + top, x - left, span, size)
+                if clicked < 0:
+                    continue
+                enter = keys[clicked] == selected  # the first click selects, one more opens
+                index, selected = clicked, keys[clicked]
+                if not enter:
+                    continue
         if shown and key == ord("o") and urls:
             notice = browse(urls[turns % len(urls)])  # with several links, each press opens the next one
             turns += 1
@@ -872,9 +924,9 @@ def main(screen):
         if key in (ord("q"), 27):
             return
         if key in (ord("\t"), ord("v")):
-            view = after
+            view, start = after, 0
         elif key == curses.KEY_BTAB:
-            view = before
+            view, start = before, 0
         if not keys and not shown:
             continue
         if key in (ord("h"), ord("j"), ord("k"), ord("l"), curses.KEY_LEFT, curses.KEY_DOWN, curses.KEY_UP, curses.KEY_RIGHT):

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import tasks as popup
-from tasks import answered, clock, conversation, FIELDS, SPIN, board, choices, detail, diagram, groups, limit, limits, message, move, noted, relabel, remember, stalled, step_through, summary, tree
+from tasks import answer_at, answered, box_at, clock, conversation, FIELDS, SPIN, board, choices, detail, diagram, follow, groups, limit, limits, message, move, noted, presses, relabel, remember, stalled, step_through, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -362,6 +362,27 @@ class TasksTest(unittest.TestCase):
         self.assertIn("tester-3 out of usage", plain([line])[0])
         self.assertIn("tester-3 out of usage, resets 7pm (Asia/Jakarta)", " ".join(plain(detail(node, 90))))
         self.assertEqual(summary([], [task, task | {"worker": "dev-1"}], out), "\uf0ae  \uf244 1  \uf071 1")
+
+    def test_a_click_finds_the_box_or_answer_under_it(self):
+        boxes = [("boss", 0, 10), ("w1", 7, 2), ("w2", 7, 30)]
+        self.assertEqual([box_at(boxes, *place, 5, 24) for place in ((0, 10), (4, 33), (5, 12), (11, 30), (9, 27))], [0, 0, -1, 2, -1])
+        node = {"options": ["Merge it, then deploy it to the test server", "Wait"]}
+        lines, *_ = choices(node, -1, 30)
+        found = [answer_at(node, line, 30) for line in range(len(lines))]
+        self.assertEqual(found, [-1, -1, 0, 0, 1, 2])  # a wrapped answer counts on each of its lines
+        self.assertEqual(answer_at(node, len(lines), 30), -1)
+
+    def test_mouse_events_that_came_together_are_all_read(self):
+        events = [(0, 5, 8, 0, curses.BUTTON1_PRESSED), (0, 5, 8, 0, curses.BUTTON1_RELEASED), (0, 9, 2, 0, curses.BUTTON4_PRESSED), curses.error]
+        with mock.patch.object(curses, "getmouse", side_effect=events):
+            self.assertEqual(presses(), [(5, 8, curses.BUTTON1_PRESSED), (9, 2, curses.BUTTON4_PRESSED)])
+
+    def test_selecting_an_entry_in_view_does_not_scroll(self):
+        self.assertEqual(follow(10, 12, 5, 20, 60), 10)
+        self.assertEqual(follow(10, 28, 5, 20, 60), 13)
+        self.assertEqual(follow(10, 7, 5, 20, 60), 5)
+        self.assertEqual(follow(10, 1, 5, 20, 60), 0)
+        self.assertEqual(follow(10, 2, 1, 20, 8), 0)
 
     def test_summary_counts_waiting_and_is_only_the_icon_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]
