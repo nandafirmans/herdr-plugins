@@ -1,6 +1,7 @@
 """Popup showing the coordinator's task list, and each coordinator, its workers and every other agent."""
 
 import curses
+import fcntl
 import json
 import os
 import subprocess
@@ -23,6 +24,7 @@ TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/
 FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options")
 BREAK = "<br>"  # a line break inside a table cell
 OWN = "Type my own answer"
+PATIENCE = 60  # seconds a task may stand still before the user is told
 SECTIONS = {"needs-you": "NEEDS YOU", "doing": "DOING", "todo": "TO DO", "done": "DONE, LAST 7 DAYS"}
 TASK_COLORS = {"needs-you": "blocked", "doing": "working", "done": "done"}  # task status to the agent status with its color
 UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
@@ -45,8 +47,8 @@ def groups(agents, workspaces):
             "workspace": agent["workspace_id"],
             "space": labels.get(agent["workspace_id"], "?"),
             "title": agent.get("terminal_title_stripped") or agent.get("name") or agent["agent"],
-            "link": agent.get("tokens", {}).get("link", ""),
-            "boss": agent.get("tokens", {}).get("boss", ""),
+            "link": (agent.get("tokens") or {}).get("link", ""),
+            "boss": (agent.get("tokens") or {}).get("boss", ""),
         }
         for agent in agents
     ]
@@ -72,11 +74,57 @@ def read_tasks():
     return [dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, row)) for row in rows if 7 <= len(row) <= len(FIELDS) and row[1] in SECTIONS]
 
 
+def relabel(agents, tasks):
+    """Fill in missing coordinator and worker labels from the task list: Herdr forgets them when it restarts."""
+    bosses = {task["coordinator"] for task in tasks if task["status"] != "done"}
+    owners = {task["worker"]: task["coordinator"] for task in sorted(tasks, key=lambda task: task["updated"]) if task["worker"]}
+    found = []
+    for agent in agents:
+        tokens = agent.get("tokens") or {}
+        if not tokens.get("link"):
+            if agent["pane_id"] in bosses:
+                tokens = tokens | {"link": "\uf0e8  coordinator"}
+            elif agent.get("name") in owners:
+                tokens = tokens | {"link": agent["name"], "boss": owners[agent["name"]]}
+        found.append(agent | {"tokens": tokens})
+    return found
+
+
+def progress(task, agents):
+    """Return (worker or None, coordinator or None, the worker's state, whether a task in progress stands still)."""
+    worker = next((agent for agent in agents if task["worker"] and agent.get("name") == task["worker"]), None)
+    boss = next((agent for agent in agents if agent["pane_id"] == task["coordinator"]), None)
+    state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
+    handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
+    return worker, boss, state, task["status"] == "doing" and state not in ("working", "unknown") and not handled
+
+
+def stalled(tasks, agents, now):
+    """Return (tasks standing still for longer than PATIENCE, those the user was not told about yet)."""
+    still = {f"{task['id']} {task['worker']}": task for task in tasks if progress(task, agents)[3]}
+    memory = TASKS.with_name("stalled.json")
+    if not still and not memory.exists():
+        return [], []
+    with open(TASKS.with_name("stalled.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # every Herdr window runs the summary
+        try:
+            known = json.loads(memory.read_text())
+        except (OSError, ValueError):
+            known = {}
+        known = {key: known.get(key, {"since": now, "told": False}) for key in still}
+        late = [key for key in still if now - known[key]["since"] >= PATIENCE]
+        news = [key for key in late if not known[key]["told"]]
+        for key in news:
+            known[key]["told"] = True
+        draft = memory.with_suffix(".tmp")
+        draft.write_text(json.dumps(known))
+        draft.replace(memory)
+    return [still[key] for key in late], [still[key] for key in news]
+
+
 def board(tasks, agents, workspaces, width):
     """Return (node or None, text) rows for the task list, warning where a task and its worker disagree."""
     labels = {space["workspace_id"]: space["label"] for space in workspaces}
-    workers = {agent["name"]: agent for agent in agents if agent.get("name")}
-    panes = {agent["pane_id"]: agent for agent in agents}
     week = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
     title = max(min(width // 3, 48), 16)
     rows = []
@@ -87,10 +135,7 @@ def board(tasks, agents, workspaces, width):
         rows += [(None, "")] if rows else []
         rows.append((None, f"{heading} ({len(found)})"))
         for task in sorted(found, key=lambda task: task["updated"], reverse=True):
-            worker, boss = workers.get(task["worker"]), panes.get(task["coordinator"])
-            state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
-            handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
-            stale = status == "doing" and state not in ("working", "unknown") and not handled
+            worker, boss, state, stale = progress(task, agents)
             space = labels.get(boss["workspace_id"], "?") if boss else "no coordinator" if status != "done" else ""
             last = task["updated"] if status == "done" else f"⚠ {task['worker']} {state}".replace("  ", " ") if stale else task["worker"]
             note = max(width - title - 48, 10)
@@ -276,10 +321,21 @@ def move(boxes, index, key):
     return min(candidates, key=lambda i: abs(boxes[i][2] - x))
 
 
-def summary(agents):
+def summary(agents, late=()):
     """Return the tab bar text, or "" so Herdr hides the widget."""
     statuses = [agent["agent_status"] for agent in agents]
-    return " · ".join(f"{statuses.count(status)} {status}" for status in WAITING if status in statuses)
+    parts = [f"⚠ {len(late)} stalled"] if late else []
+    return " · ".join(parts + [f"{statuses.count(status)} {status}" for status in WAITING if status in statuses])
+
+
+def report():
+    """Print the tab bar text, and notify the user once about each task that has come to a stop."""
+    agents, tasks = herdr("agent", "list")["agents"], read_tasks()
+    late, news = stalled(tasks, agents, time.time())
+    print(summary(agents, late), flush=True)
+    for task in news:
+        state = progress(task, agents)[2]
+        herdr("notification", "show", f"Task stopped: {task['task'][:60]}", "--body", f"{task['worker']} {state}. Open the task list to see it.".strip(), "--sound", "request")
 
 
 def main(screen):
@@ -299,7 +355,8 @@ def main(screen):
             try:
                 agents = herdr("agent", "list")["agents"]
                 workspaces = herdr("workspace", "list")["workspaces"]
-                found, tasks = groups(agents, workspaces), read_tasks()
+                tasks = read_tasks()
+                found = groups(relabel(agents, tasks), workspaces)
                 if not view:  # open on the task list, unless it has nothing to show
                     view = "tasks" if any(node for node, _ in board(tasks, agents, workspaces, width)) else "diagram"
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
@@ -428,6 +485,6 @@ def main(screen):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--summary"]:
-        print(summary(herdr("agent", "list")["agents"]))
+        report()
     else:
         curses.wrapper(main)
