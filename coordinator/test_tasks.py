@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import tasks as popup
-from tasks import answer_at, answered, box_at, clock, conversation, FIELDS, SPIN, board, choices, detail, diagram, follow, groups, limit, limits, message, move, noted, presses, relabel, remember, stalled, step_through, summary, tree
+from tasks import answer_at, answered, box_at, clock, conversation, FIELDS, SPIN, board, choices, detail, diagram, follow, groups, limit, limits, message, move, noted, pasted, presses, relabel, remember, stalled, step_through, summary, tree
 
 
 def agent(pane, status, link="", space="w1", boss=""):
@@ -376,6 +376,20 @@ class TasksTest(unittest.TestCase):
         events = [(0, 5, 8, 0, curses.BUTTON1_PRESSED), (0, 5, 8, 0, curses.BUTTON1_RELEASED), (0, 9, 2, 0, curses.BUTTON4_PRESSED), curses.error]
         with mock.patch.object(curses, "getmouse", side_effect=events):
             self.assertEqual(presses(), [(5, 8, curses.BUTTON1_PRESSED), (9, 2, curses.BUTTON4_PRESSED)])
+
+    def test_pasted_text_is_told_apart_from_the_esc_key(self):
+        def after_escape(typed):
+            return pasted(mock.Mock(get_wch=mock.Mock(side_effect=[*typed, curses.error])))
+
+        self.assertEqual(after_escape("[200~One\ntwo\n\x1b[201~"), "One\ntwo\n")
+        self.assertIsNone(after_escape(""))
+        self.assertEqual(after_escape("[1;5C"), "")
+
+    def test_a_replaced_coordinator_is_an_ordinary_agent(self):
+        old = agent("old", "idle") | {"tokens": {"link": popup.OLD}}
+        teams, others = groups([old, agent("new", "idle") | {"tokens": {"link": "coordinator"}}], SPACES)
+        self.assertEqual([[boss["pane"], workers] for boss, workers in teams], [["new", []]])
+        self.assertEqual([node["pane"] for node in others], ["old"])
 
     def test_selecting_an_entry_in_view_does_not_scroll(self):
         self.assertEqual(follow(10, 12, 5, 20, 60), 10)

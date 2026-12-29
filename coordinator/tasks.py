@@ -31,6 +31,7 @@ FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "d
 BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
+OLD = "old coordinator"  # the label the skill gives a coordinator that was replaced
 ICONS = {"dev": "\uf121", "rev": "\uf06e"}  # by worker name; the skill uses the same ones
 STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "queued": "\uf254", "todo": "\uf10c", "done": "\uf058"}  # question, spinner, hourglass, circle, check
 WARN, BOSS, CLOCK, ANSWER, TALK, PERSON, PLAY = "\uf071", "\uf0e8", "\uf017", "\uf112", "\uf086", "\uf007", "\uf04b"
@@ -110,8 +111,9 @@ def groups(agents, workspaces):
         }
         for agent in agents
     ]
-    teams = [(node, []) for node in nodes if node["link"].endswith("coordinator")]
-    others = []
+    replaced = [node for node in nodes if node["link"].endswith(OLD)]  # a new coordinator took over from it
+    teams = [(node, []) for node in nodes if node["link"].endswith("coordinator") and node not in replaced]
+    others = [*replaced]
     for node in nodes:
         if node["link"].endswith("coordinator"):
             continue
@@ -198,7 +200,7 @@ def answered(tasks, agents, now):
         if entry and entry["question"] == question(task):
             boss = progress(task, agents)[1]
             if boss and (boss["agent_status"] == "working" or now - entry["at"] < PATIENCE):
-                task = task | {"status": "doing", "note": f"you answered: {entry['answer']}", "options": "", "answered": True}
+                task = task | {"status": "doing", "note": f"you answered: {' '.join(entry['answer'].split())}", "options": "", "answered": True}
         found.append(task)
     return found
 
@@ -374,6 +376,28 @@ def presses():
     return found
 
 
+def pasted(screen):
+    """After an escape character, return the text pasted with it, "" for another key, or None for the Esc key itself."""
+    def read():
+        try:
+            key = screen.get_wch()
+        except curses.error:
+            return None  # nothing more came
+        return key if isinstance(key, str) else ""
+
+    screen.timeout(50)
+    text = read()
+    while text and len(text) < len("[200~") and (key := read()):
+        text += key
+    if text != "[200~":
+        return None if text is None else ""
+    text = ""
+    screen.timeout(1000)
+    while not text.endswith("\x1b[201~") and (key := read()) is not None:
+        text += key
+    return text.removesuffix("\x1b[201~")
+
+
 def base(height):
     """Return (lines above the key hints, the line of the hints), with an empty line above them unless the popup is small."""
     return (height - 2, height - 1) if height >= 20 else (max(height - 1, 1), height - 1)
@@ -512,9 +536,9 @@ def noted(option, note):
 def ask(screen, node, styles, answer="", option=""):
     """Let the user type a reply, or a note to the chosen option, from a draft if there is one; return it, or "" when cancelled."""
     curses.curs_set(1)
-    screen.timeout(-1)
     try:
         while True:
+            screen.timeout(-1)
             height, width = screen.getmaxyx()
             visible, hints = base(height)
             wide, side = room(width, node["log"])
@@ -523,7 +547,7 @@ def ask(screen, node, styles, answer="", option=""):
             if option:
                 lines += [*hang([("accent", f"{ANSWER}  ")], option, wide, "chosen"), []]
             lines.append([("accent", f"{PERSON}  "), ("bold", "Your note" if option else "Your reply")])
-            typed = textwrap.wrap(f"❯ {answer}_", wide, drop_whitespace=False)
+            typed = [line for part in f"❯ {answer}_".split("\n") for line in textwrap.wrap(part, wide, drop_whitespace=False) or [""]]
             shown = (lines + [[("bold", line)] for line in typed])[-visible:]  # keep the reply in view on a small screen
             left = max((width - side - wide) // 2, 0)
             above = min(max(visible - max(len(shown), len(talk)), 0), 1)
@@ -539,8 +563,12 @@ def ask(screen, node, styles, answer="", option=""):
             if key in ("\n", "\r", curses.KEY_ENTER):
                 return answer.strip()
             if key == "\x1b":
-                return ""
-            if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                text = pasted(screen)
+                if text is None:
+                    return ""
+                # Its line breaks stay in the reply: only the Enter key sends it.
+                answer += "".join(char for char in text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ") if char == "\n" or char.isprintable())
+            elif key in ("\x7f", "\b", curses.KEY_BACKSPACE):
                 answer = answer[:-1]
             elif key == "\x15":  # ctrl+u
                 answer = ""
@@ -839,6 +867,9 @@ def main(screen):
 
         screen.timeout(100 if spinning else 2000)
         key = curses.KEY_MOUSE if mouse else screen.getch()
+        if key == 27 and (text := pasted(screen)) is not None:  # pasted text must not act as keys
+            notice = "To paste a reply, open the reply box first." if text else ""
+            continue
         enter = key in (ord("\n"), curses.KEY_ENTER)
         if key != -1:
             notice = ""
@@ -949,4 +980,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--summary"]:
         report()
     else:
-        curses.wrapper(main)
+        print("\x1b[?2004h", end="", flush=True)  # mark pasted text, to tell it from typed keys
+        try:
+            curses.wrapper(main)
+        finally:
+            print("\x1b[?2004l", end="", flush=True)
