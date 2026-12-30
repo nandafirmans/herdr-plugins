@@ -15,4 +15,4 @@ command = ["lazygit"]
 id = "open"
 title = "Open lazygit"
 contexts = ["global"]
-command = ["python3", "../open_tab.py", "nanda.lazygit", "lazygit", "lazygit", "\uf1d3", "--here"]
+command = ["python3", "../open_tab.py", "nanda.lazygit", "lazygit", "lazygit", "\uf09b", "--here"]
