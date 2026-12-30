@@ -7,6 +7,7 @@ My [herdr](https://herdr.dev) plugins.
 | [coordinator](coordinator) | Tab drawing each coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
 | [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title with an agent icon, and adds an icon to tabs running Neovim. |
 | [lazygit](lazygit) | Opens [lazygit](https://github.com/jesseduffield/lazygit) in a tab, for the repo of the pane you are in. |
+| [neovim](neovim) | Opens Neovim in a tab, for the folder of the pane you are in. |
 
 ## Requirements
 
@@ -14,6 +15,7 @@ My [herdr](https://herdr.dev) plugins.
 - Python 3
 - Linux or macOS
 - lazygit, for the lazygit plugin
+- Neovim, for the neovim plugin
 
 ## Setup
 
@@ -24,6 +26,7 @@ My [herdr](https://herdr.dev) plugins.
    herdr plugin link ~/Development/herdr-plugins/coordinator
    herdr plugin link ~/Development/herdr-plugins/concise-tabs
    herdr plugin link ~/Development/herdr-plugins/lazygit
+   herdr plugin link ~/Development/herdr-plugins/neovim
    ```
 
 2. Add the keys to `~/.config/herdr/config.toml` (or to the file your config is generated from):
@@ -35,12 +38,19 @@ My [herdr](https://herdr.dev) plugins.
    command = "nanda.coordinator.open"
    description = "open tasks tab"
 
-   # Herdr uses prefix+g for "go to", so move that first: goto = "prefix+n" under [keys]
+   # Herdr uses prefix+g for "go to" and prefix+n for the next tab, so move those first,
+   # such as goto = "prefix+a" and next_tab = "alt+l" under [keys]
    [[keys.command]]
    key = "prefix+g"
    type = "plugin_action"
    command = "nanda.lazygit.open"
    description = "open lazygit tab"
+
+   [[keys.command]]
+   key = "prefix+n"
+   type = "plugin_action"
+   command = "nanda.neovim.open"
+   description = "open neovim tab"
    ```
 
 3. Optional: show the count in the tab bar. Add this entry to `tab_bar_right` under `[ui]`, and change the path if you cloned elsewhere:
@@ -65,6 +75,8 @@ My [herdr](https://herdr.dev) plugins.
 The coordinator and workers are told apart by a `link` pane label (`coordinator` for the lead, any other value for a worker), which the [coordinator skill](https://github.com/nandafirmans/skills) sets. With several coordinators, a worker's `boss` label holds its coordinator's pane ID; a worker without one goes to the coordinator in its workspace. Herdr forgets these labels when it restarts; the tab bar count then puts them back from the task list.
 
 **lazygit:** press the prefix, then `g`, to open lazygit right after the current tab, or bring it there if it is open for the same folder. Quit it to go back.
+
+**neovim:** press the prefix, then `n`; it works like lazygit.
 
 **concise-tabs:** runs on its own when an agent's status changes. Tabs it names get a Nerd Font icon for Claude Code or OMP. Tabs you named yourself keep their name. A tab running Neovim gets its Nerd Font icon (an unnamed one reads `nvim`) until Neovim exits. For that it keeps one small background process per Herdr server, started by the first agent status change or server start.
 

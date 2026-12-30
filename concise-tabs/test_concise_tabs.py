@@ -57,6 +57,10 @@ class ConciseTabsTest(unittest.TestCase):
         self.assertEqual(plan(tab(NVIM + "nvim"), editor, {}, unnamed), {})
         self.assertEqual(plan(tab(NVIM + "nvim"), shell, {}, unnamed), {"t1": "2"})
 
+    def test_keeps_the_tab_of_the_neovim_plugin(self):
+        panes = [{"tab_id": "t1", "label": "nvim"}]
+        self.assertEqual(plan(tab(NVIM + "nvim"), panes, {}, {}), {})
+
     def test_names_session_beside_neovim(self):
         panes = [pane("Fix login"), {"tab_id": "t1", "terminal_title_stripped": "nvim"}]
         written = {}

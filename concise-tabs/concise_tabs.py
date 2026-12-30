@@ -46,8 +46,8 @@ def session_title(pane):
 
 
 def runs_nvim(pane):
-    # The shell titles the pane after the command it runs.
-    return pane.get("terminal_title_stripped", "").split(" ")[0] == "nvim"
+    # The shell titles the pane after the command it runs; the neovim plugin has no shell, but a label.
+    return pane.get("label") == "nvim" or pane.get("terminal_title_stripped", "").split(" ")[0] == "nvim"
 
 
 def track(event, editing):
