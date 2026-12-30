@@ -27,12 +27,15 @@ BOX, TALL, GAP, GUTTER = 30, 5, 2, 2  # box width and height
 VIEWS = ("tasks", "diagram", "tree")
 # The coordinator skill's task.py writes this table.
 TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
-FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options", "log")
+FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options", "log", "group")
 BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
 OWN = "Type my own answer"
 OLD = "old coordinator"  # the label the skill gives a coordinator that was replaced
 ICONS = {"dev": "\uf121", "rev": "\uf06e"}  # by worker name; the skill uses the same ones
+SEVERAL, OTHER = "several repos", "other"  # groups that are no repo, listed last
+GROUP_ICONS = {"lib": "\uf02d", SEVERAL: "\uf1b3", OTHER: "\uf07b"}  # book, cubes, folder; any other group is a repo
+REPO = "\uf1d2"  # git
 STATUS_ICONS = {"needs-you": "\uf059", "doing": SPIN[0], "queued": "\uf254", "todo": "\uf10c", "done": "\uf058"}  # question, spinner, hourglass, circle, check
 WARN, BOSS, CLOCK, ANSWER, TALK, PERSON, PLAY = "\uf071", "\uf0e8", "\uf017", "\uf112", "\uf086", "\uf007", "\uf04b"
 # What each part of the details is about: goal, check, flask, play, arrow, question, pencil, file, list, branch, server, circle.
@@ -264,6 +267,14 @@ def fit(text, width):
     return f"{text:<{width}}" if len(text) <= width else text[:max(width - 1, 0)].rstrip().ljust(max(width - 1, 0)) + "…"[:width]
 
 
+def group_of(task):
+    return task["group"] or OTHER
+
+
+def group_label(name):
+    return f"{GROUP_ICONS.get(name, REPO)}  {name}"
+
+
 def board(tasks, agents, workspaces, width, out={}):
     """Return (node or None, spans) rows for the task list, warning where a task and its worker disagree."""
     labels = {space["workspace_id"]: space["label"] for space in workspaces}
@@ -278,7 +289,7 @@ def board(tasks, agents, workspaces, width, out={}):
         # The user answers the coordinator; only a running task leads to its worker, to watch it.
         target = (worker or boss) if status == "doing" and not task.get("answered") else (boss or worker)
         pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
-        about = {"Status": SECTIONS[status].split(",")[0].lower(), "Note": task["note"], "Worker": task["worker"], "State": state, "Coordinator": space, "Updated": task["updated"]}
+        about = {"Status": SECTIONS[status].split(",")[0].lower(), "Note": task["note"], "Worker": task["worker"], "State": state, "Coordinator": space, "Group": task["group"], "Updated": task["updated"]}
         options = [option for option in task["options"].split(BREAK) if option] if boss else []
         node = {"key": f"task {task['id']}", "pane": pane, "place": place, "boss": (boss or {}).get("pane_id"), "status": "blocked" if stale else TASK_COLORS.get(status, ""), "icon": WARN if stale else STATUS_ICONS[status], "stale": stale, "title": f"{task['id']}. {task['task']}", "about": about, "details": task["details"], "options": options, "log": task["log"]}
         ticket = TICKET.fullmatch(task["task"])
@@ -288,7 +299,7 @@ def board(tasks, agents, workspaces, width, out={}):
             who = f"{who} {state.split(',')[0]}".strip()
         elif status == "done":
             who = f"{CLOCK}  {clock(task['updated'])}"
-        entries.append((status, node, task["id"], ticket[2] if ticket else task["task"], task["note"], who, ticket[1] if ticket else "", space))
+        entries.append((status, node, task["id"], ticket[2] if ticket else task["task"], task["note"], who, ticket[1] if ticket else "", space, group_of(task)))
     if not entries:
         return [(None, [("", "No tasks yet. Type /coordinator in an agent to fill this list from its open work.")])]
 
@@ -298,7 +309,9 @@ def board(tasks, agents, workspaces, width, out={}):
     number, who_width = longest(2), min(longest(5), 26, width // 4)
     ticket_width = longest(6) if width >= 110 else 0
     space_width = min(longest(7), 14) if len({entry[7] for entry in entries} - {""}) > 1 or any(entry[7] == "no coordinator" for entry in entries) else 0
-    rest = width - number - sum(size + 2 for size in (who_width, ticket_width, space_width) if size) - 7
+    parts = {status: sorted({entry[8] for entry in entries if entry[0] == status}, key=lambda name: (name == OTHER, name == SEVERAL, name)) for status in SECTIONS}
+    indent = 3 if any(len(names) > 1 for names in parts.values()) else 0  # in every section, so that the columns line up
+    rest = width - indent - number - sum(size + 2 for size in (who_width, ticket_width, space_width) if size) - 7
     title = max(min(longest(3), rest * 45 // 100), 10)
     note = max(min(longest(4), rest - title), 5)
     rows = []
@@ -309,10 +322,20 @@ def board(tasks, agents, workspaces, width, out={}):
         rows += [(None, [])] if rows else []
         color = TASK_COLORS.get(status, "")
         rows.append((None, [(color, f"{STATUS_ICONS[status].replace(SPIN[0], PLAY)}  "), ("bold", heading), ("dim", f"  {len(found)}")]))
-        for _, node, task_id, name, said, who, ticket, space in found:
+        split = len(parts[status]) > 1
+        if not split and parts[status] != [OTHER]:
+            rows[-1][1].append(("dim", f"  ·  {fit(group_label(parts[status][0]), min(len(group_label(parts[status][0])), 30))}"))
+        found.sort(key=lambda entry: parts[status].index(entry[8]))  # keeps the newest first within a group
+        shown = None
+        for _, node, task_id, name, said, who, ticket, space, group in found:
+            if split and group != shown:
+                shown, label = group, group_label(group)
+                label = fit(label, min(len(label), width - 12))
+                count = f"  {sum(entry[8] == group for entry in found)} "
+                rows.append((None, [("", "   "), ("accent", label), ("dim", count + "─" * (width - 3 - len(label) - len(count)))]))
             active = status in ("needs-you", "doing")
             mark = node["icon"] if status == "doing" else " "
-            spans = [(node["status"], f"{mark}  "), ("dim", f"{task_id:>{number}}  "), ("bold" if active else "", fit(name, title)), ("", "  ")]
+            spans = [(node["status"], f"{mark}  "), ("", " " * indent), ("dim", f"{task_id:>{number}}  "), ("bold" if active else "", fit(name, title)), ("", "  ")]
             spans.append(("blocked" if said.lower().startswith("overdue") else "" if active else "dim", fit(said, note)))
             spans += [("blocked" if node["stale"] else "" if active else "dim", "  " + fit(who, who_width))] if who_width else []
             spans += [("dim", "  " + fit(text, size)) for text, size in ((ticket, ticket_width), (space, space_width)) if size]
@@ -436,6 +459,7 @@ def detail(node, width):
         state = "" if about["Status"] == "done" else f" {about['State']}"
         facts.append(("blocked" if node["stale"] else "", f"{icon}  {about['Worker']}{state}"))
     facts += [("", f"{BOSS}  {about['Coordinator']}")] if about["Coordinator"] else []
+    facts += [("", group_label(about["Group"]))] if about["Group"] else []
     facts.append(("dim", f"{CLOCK}  {clock(about['Updated'])}"))
     row = []
     for style, text in facts:
@@ -727,10 +751,11 @@ def box_at(boxes, y, x, span, size):
     return next((i for i, (_, top, left) in enumerate(boxes) if top <= y < top + span and left <= x < left + size), -1)
 
 
-def follow(top, y, span, visible, tall):
-    """Return the first line to show: the same as before, unless the selected entry would be out of view."""
-    if y < top:
-        top = y - 2  # with the line that heads it
+def follow(top, y, span, visible, tall, lead=0):
+    """Return the first line to show: the same as before, unless the selected entry or the `lead` heading lines above it would be out of view."""
+    room = max(visible - span, 0)  # in a small tab the entry itself comes first
+    if y - min(lead, room) < top:
+        top = y - min(max(lead, 2), room)
     elif y + span > top + visible:
         top = y + span - visible
     return max(min(top, tall - visible), 0)
@@ -850,7 +875,9 @@ def main(screen):
         full = side + wide if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
         tall = max((y + 1 for y, *_ in texts), default=0)
         if boxes:
-            start = follow(start, boxes[index][1], span, visible, tall)
+            line = boxes[index][1]
+            lead = 0 if as_diagram else line - (boxes[index - 1][1] + 1 if index else 0)  # headings cannot be selected
+            start = follow(start, line, span, visible, tall, lead)
         top = start if boxes else 0
         left, above = max((width - full) // 2, 0), max(visible - tall, 0)
         above = above // 2 if as_diagram and not shown else min(above, 1)  # text starts at the top

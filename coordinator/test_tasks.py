@@ -335,6 +335,22 @@ class TasksTest(unittest.TestCase):
             self.assertIn("…", rows[-1])
             self.assertEqual("SHOP-2612-00000001" in rows[-1], width >= 110)
 
+    def test_tasks_are_grouped_by_repo_within_a_status(self):
+        def task(number, status, group, updated="2026-12-30 10:00"):
+            return dict.fromkeys(FIELDS, "") | {"id": number, "status": status, "task": f"Task {number}", "coordinator": "x", "updated": updated, "group": group}
+
+        tasks = [task("1", "todo", ""), task("2", "todo", "several repos"), task("3", "todo", "standard"), task("4", "todo", "lib"), task("5", "todo", "lib", "2026-12-30 11:00"), task("6", "needs-you", "standard")]
+        for width in (60, 130):
+            lines = plain([line for _, line in board(tasks, [], SPACES, width)])
+            self.assertTrue(all(len(line) <= width for line in lines))
+            self.assertIn("Needs you  1  ·  \uf1d2  standard", lines[0])  # one group: no heading of its own
+            order = ["\uf02d  lib  2 ─", "Task 5", "Task 4", "\uf1d2  standard  1 ─", "Task 3", "\uf1b3  several repos  1 ─", "Task 2", "\uf07b  other  1 ─", "Task 1"]
+            self.assertEqual([word in line for word, line in zip(order, lines[4:])], [True] * len(order))
+            self.assertEqual(lines[1].index("Task 6"), lines[5].index("Task 5"))
+        self.assertNotIn("other", "".join(plain([line for _, line in board([task("1", "todo", "")], [], SPACES, 130)])))
+        node = next(node for node, _ in board(tasks, [], SPACES, 130) if node)
+        self.assertIn("\uf1d2  standard", " ".join(plain(detail(node, 100))))
+
     def test_tasks_without_a_coordinator_say_so_and_names_stay_whole(self):
         task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "todo", "task": "Fix", "coordinator": "gone"}
         self.assertIn("no coordinator", plain([board([task], [], SPACES, 130)[1][1]])[0])
@@ -413,6 +429,12 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(follow(10, 7, 5, 20, 60), 5)
         self.assertEqual(follow(10, 1, 5, 20, 60), 0)
         self.assertEqual(follow(10, 2, 1, 20, 8), 0)
+
+    def test_scrolling_back_up_shows_the_headings_above_an_entry(self):
+        self.assertEqual(follow(2, 2, 1, 20, 60, lead=2), 0)  # the first task, with its status and repo
+        self.assertEqual(follow(10, 12, 1, 20, 60, lead=3), 9)
+        self.assertEqual(follow(10, 13, 1, 20, 60, lead=3), 10)
+        self.assertEqual(follow(10, 5, 1, 2, 60, lead=3), 4)  # hardly any room: the task stays in view
 
     def test_summary_counts_waiting_and_is_only_the_icon_otherwise(self):
         agents = [{"agent_status": status} for status in ("done", "blocked", "done", "idle")]
