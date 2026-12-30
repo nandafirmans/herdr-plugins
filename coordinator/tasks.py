@@ -27,6 +27,7 @@ BOX, TALL, GAP, GUTTER = 30, 5, 2, 2  # box width and height
 VIEWS = ("tasks", "diagram", "tree")
 # The coordinator skill's task.py writes this table.
 TASKS = Path(os.environ.get("COORDINATOR_TASKS") or Path.home() / ".local/state/coordinator/tasks.md")
+TASK_PY = Path.home() / ".claude/skills/coordinator/task.py"
 FIELDS = ("id", "status", "task", "note", "worker", "coordinator", "updated", "details", "options", "log", "group")
 BREAK = "<br>"  # a line break inside a table cell
 PIPE = "&#124;"  # a | inside a table cell, which would otherwise end it
@@ -565,6 +566,29 @@ def noted(option, note):
     return f"{option} (my note: {note})" if note else ""
 
 
+def delete(screen, node, y, width):
+    """Delete the task once the user confirms it; return what to tell them, or "" when they do not."""
+    number, about = node["key"].removeprefix("task "), node["about"]
+    running = about["Status"] != "done" and about["State"] not in ("gone", "no worker")
+    screen.move(y, 0)
+    screen.clrtoeol()
+    screen.addnstr(y, 2, f"Delete task {number}? d: yes · any other key: no" + (f" · {about['Worker']} is not stopped" if running else ""), width - 3, curses.A_BOLD)
+    curses.flushinp()  # only a key pressed after the question counts
+    screen.timeout(-1)
+    key = screen.getch()
+    curses.flushinp()  # the rest of a pasted text must not act as keys
+    if key == curses.KEY_MOUSE:
+        presses()
+    if key != ord("d"):
+        return ""
+    try:
+        subprocess.run([sys.executable, TASK_PY, "delete", number], check=True, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        lines = (getattr(error, "stderr", "") or str(error)).strip().splitlines()
+        return f"Not deleted: {lines[-1] if lines else error}"
+    return f"Task {number} deleted."
+
+
 def ask(screen, node, styles, answer="", option=""):
     """Let the user type a reply, or a note to the chosen option, from a draft if there is one; return it, or "" when cancelled."""
     curses.curs_set(1)
@@ -866,7 +890,7 @@ def main(screen):
                 footer += "wheel/space/b: scroll · "
             if urls:
                 footer += "click/o: open link · "
-            footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "q: back"
+            footer += (f"g: {shown['place']} · " if shown["pane"] else "") + "d: delete · q: back"
         keys = [node.get("key", node["pane"]) for node, _, _ in boxes]
         index = keys.index(selected) if selected in keys else 0
 
@@ -938,6 +962,11 @@ def main(screen):
         if shown and key == ord("o") and urls:
             notice = browse(urls[turns % len(urls)])  # with several links, each press opens the next one
             turns += 1
+            continue
+        if shown and key == ord("d"):
+            notice = delete(screen, shown, hints, width)
+            if notice.endswith("deleted."):
+                opened, draft, loaded = None, "", None
             continue
         if shown:
             count = len(shown["options"]) + 1

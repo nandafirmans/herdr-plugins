@@ -404,6 +404,18 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(found, [-1, -1, 0, 0, 1, 2])  # a wrapped answer counts on each of its lines
         self.assertEqual(answer_at(node, len(lines), 30), -1)
 
+    def test_a_task_is_deleted_only_after_a_second_d(self):
+        node = {"key": "task 7", "about": {"Status": "in progress", "State": "working", "Worker": "dev-2"}}
+        with mock.patch.object(curses, "flushinp"), mock.patch.object(popup.subprocess, "run") as run:
+            screen = mock.Mock(getch=mock.Mock(side_effect=[ord("x"), ord("d"), ord("d")]))
+            self.assertEqual(popup.delete(screen, node, 9, 80), "")
+            run.assert_not_called()
+            self.assertIn("dev-2 is not stopped", screen.addnstr.call_args.args[2])
+            self.assertEqual(popup.delete(screen, node, 9, 80), "Task 7 deleted.")
+            self.assertEqual(run.call_args.args[0][2:], ["delete", "7"])
+            run.side_effect = popup.subprocess.CalledProcessError(2, "task.py", stderr="usage: x\ntask.py: error: no task 7\n")
+            self.assertEqual(popup.delete(screen, node, 9, 80), "Not deleted: task.py: error: no task 7")
+
     def test_mouse_events_that_came_together_are_all_read(self):
         events = [(0, 5, 8, 0, curses.BUTTON1_PRESSED), (0, 5, 8, 0, curses.BUTTON1_RELEASED), (0, 9, 2, 0, curses.BUTTON4_PRESSED), curses.error]
         with mock.patch.object(curses, "getmouse", side_effect=events):
