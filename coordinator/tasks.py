@@ -1,4 +1,4 @@
-"""Popup showing the coordinator's task list, and each coordinator, its workers and every other agent."""
+"""Tab showing the coordinator's task list, and each coordinator, its workers and every other agent."""
 
 import curses
 import fcntl
@@ -407,7 +407,7 @@ def pasted(screen):
 
 
 def base(height):
-    """Return (lines above the key hints, the line of the hints), with an empty line above them unless the popup is small."""
+    """Return (lines above the key hints, the line of the hints), with an empty line above them unless the tab is small."""
     return (height - 2, height - 1) if height >= 20 else (max(height - 1, 1), height - 1)
 
 
@@ -429,7 +429,7 @@ def detail(node, width):
         lines.append([("", " " * (len(number) + 2)), ("dim", ticket[1])])
     lines.append([])
 
-    # Who, where and when on one line, or more when the popup is narrow.
+    # Who, where and when on one line, or more when the tab is narrow.
     facts = [(node["status"], f"{node['icon']}  {about['Status']}")]
     if about["Worker"]:
         icon = ICONS.get(about["Worker"].split("-")[0], PERSON)
@@ -846,7 +846,7 @@ def main(screen):
         index = keys.index(selected) if selected in keys else 0
 
         span, size = (TALL, box_width(*found, width - 1)) if as_diagram else (1, width)  # lines and columns per entry
-        # Center the content sideways, and the diagram also up and down; once it is taller than the popup, scroll instead.
+        # Center the content sideways, and the diagram also up and down; once it is taller than the tab, scroll instead.
         full = side + wide if shown else max((x + len(text) for _, x, text, *_ in texts), default=0)
         tall = max((y + 1 for y, *_ in texts), default=0)
         if boxes:

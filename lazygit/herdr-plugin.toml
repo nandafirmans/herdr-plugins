@@ -2,13 +2,17 @@ id = "nanda.lazygit"
 name = "Lazygit"
 version = "0.1.0"
 min_herdr_version = "0.9.0"
-description = "Lazygit in a popup, for the repo of the pane you are in"
+description = "Lazygit in a tab, for the repo of the pane you are in"
 platforms = ["linux", "macos"]
 
 [[panes]]
 id = "lazygit"
 title = "lazygit"
-placement = "popup"
-width = "100%"
-height = "100%"
+placement = "tab"
 command = ["lazygit"]
+
+[[actions]]
+id = "open"
+title = "Open lazygit"
+contexts = ["global"]
+command = ["python3", "../open_tab.py", "nanda.lazygit", "lazygit", "lazygit", "\uf1d3", "--here"]

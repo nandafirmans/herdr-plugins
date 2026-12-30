@@ -8,7 +8,11 @@ platforms = ["linux", "macos"]
 [[panes]]
 id = "tasks"
 title = "Tasks"
-placement = "popup"
-width = "100%"
-height = "100%"
+placement = "tab"
 command = ["python3", "tasks.py"]
+
+[[actions]]
+id = "open"
+title = "Open tasks"
+contexts = ["global"]
+command = ["python3", "../open_tab.py", "nanda.coordinator", "tasks", "Tasks", "\uf0ae"]
