@@ -1,4 +1,4 @@
-"""Name unnamed Herdr tabs after their agent session, and mark tabs running Neovim."""
+"""Name unnamed Herdr tabs after their agent session, and mark named tabs with an icon for what runs in them."""
 
 import fcntl
 import json
@@ -13,6 +13,9 @@ MAX_LENGTH = 24
 # Nerd Font icons put before a tab's name.
 AGENTS = {"claude": "\uf069 ", "omp": "\U000f03ff "}  # asterisk, pi
 NVIM = "\uf36f "
+SHELL = "\uf120 "
+EVENTS = ("pane.updated", "pane.closed", "pane.agent_detected", "tab.created", "tab.renamed")
+RELEVANT = {"tab_created", "tab_renamed", "pane_agent_detected"}  # events that may change an icon
 FILLER = set(
     "a an the in on of for from to with and or via by into stuff "
     "add check create diagnose implement investigate review update".split()
@@ -52,6 +55,8 @@ def runs_nvim(pane):
 
 def track(event, editing):
     """Update the panes running Neovim; return True if a tab icon may need to change."""
+    if event.get("type") in RELEVANT:
+        return True
     pane = event.get("pane", {})
     pane_id = pane.get("pane_id") or event.get("pane_id")
     running = event.get("type") == "pane_updated" and runs_nvim(pane)
@@ -77,12 +82,10 @@ def plan(tabs, panes, written, unnamed):
     renames = {}
     for tab in tabs:
         tab_id, current = tab["tab_id"], tab["label"]
-        name = current
-        for icon in (NVIM, *AGENTS.values()):
-            bare = current.removeprefix(icon)
-            # An agent icon on a name we did not write is the user's own.
-            if bare != current and (icon == NVIM or written.get(tab_id) == bare):
-                name = bare
+        icon = next((icon for icon in (NVIM, SHELL, *AGENTS.values()) if current.startswith(icon)), "")
+        name = current.removeprefix(icon)
+        if "\ue000" <= name[:1] <= "\uf8ff" or name[:1] >= "\U000f0000":
+            continue  # it has an icon of its own, as the tabs of a coordinator do
         original = unnamed.pop(tab_id, None)
         if name != current and original:
             name = original
@@ -93,14 +96,15 @@ def plan(tabs, panes, written, unnamed):
                 session = concise(session_title(in_tab[0]))
                 if session:
                     name = written[tab_id] = session
+        kinds = {pane["agent"] for pane in in_tab}
         label = name
         if tab_id in editing:
             if name.isdigit():
                 unnamed[tab_id] = name
                 label = "nvim"
             label = NVIM + label
-        elif agent in AGENTS and written.get(tab_id) == name:
-            label = AGENTS[agent] + label
+        elif not name.isdigit():  # a number is the tab's position, which a label would freeze
+            label = (AGENTS.get(kinds.pop(), SHELL) if len(kinds) == 1 else SHELL) + label
         if label != current:
             renames[tab_id] = label
     return renames
@@ -135,7 +139,7 @@ def sync(state_dir, server):
 
 
 def watch(state_dir, server):
-    """Sync when Neovim starts or exits; Herdr runs no plugin hook for that."""
+    """Sync when Neovim starts or exits, among others; Herdr runs no plugin hook for that."""
     with open(state_dir / f"{server}.watch.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -146,7 +150,7 @@ def watch(state_dir, server):
             request = {
                 "id": "watch",
                 "method": "events.subscribe",
-                "params": {"subscriptions": [{"type": "pane.updated"}, {"type": "pane.closed"}]},
+                "params": {"subscriptions": [{"type": name} for name in EVENTS]},
             }
             connection.sendall((json.dumps(request) + "\n").encode())
             editing = set()

@@ -5,7 +5,7 @@ My [herdr](https://herdr.dev) plugins.
 | Plugin | What it does |
 |---|---|
 | [coordinator](coordinator) | Tab drawing each coordinator and its workers, plus every other agent by workspace, with a tab bar count of those waiting. |
-| [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title with an agent icon, and adds an icon to tabs running Neovim. |
+| [concise-tabs](concise-tabs) | Names unnamed tabs after their Claude Code or OMP session title and gives named tabs an icon for what runs in them. |
 | [lazygit](lazygit) | Opens [lazygit](https://github.com/jesseduffield/lazygit) in a tab, for the repo of the pane you are in. |
 | [neovim](neovim) | Opens Neovim in a tab, for the folder of the pane you are in. |
 
@@ -78,7 +78,7 @@ The coordinator and workers are told apart by a `link` pane label (`coordinator`
 
 **neovim:** press the prefix, then `n`; it works like lazygit.
 
-**concise-tabs:** runs on its own when an agent's status changes. Tabs it names get a Nerd Font icon for Claude Code or OMP. Tabs you named yourself keep their name. A tab running Neovim gets its Nerd Font icon (an unnamed one reads `nvim`) until Neovim exits. For that it keeps one small background process per Herdr server, started by the first agent status change or server start.
+**concise-tabs:** runs on its own when an agent's status changes. Tabs you named yourself keep their name. Every named tab gets a Nerd Font icon for what runs in it: Neovim, Claude Code, OMP or else a terminal; one that has an icon of its own keeps that. An unnamed tab reads `nvim` until Neovim exits. For that it keeps one small background process per Herdr server, started by the first agent status change or server start.
 
 ## Tests
 

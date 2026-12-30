@@ -1,6 +1,6 @@
 import unittest
 
-from concise_tabs import AGENTS, MAX_LENGTH, NVIM, concise, plan, track
+from concise_tabs import AGENTS, MAX_LENGTH, NVIM, SHELL, concise, plan, track
 
 
 def pane(title, agent="claude", tab="t1"):
@@ -32,12 +32,12 @@ class ConciseTabsTest(unittest.TestCase):
         panes = [pane("Fix login")]
         self.assertEqual(plan(tab("3"), panes, {}, {}), {"t1": CLAUDE + "Fix login"})
         self.assertEqual(plan(tab("Old"), panes, {"t1": "Old"}, {}), {"t1": CLAUDE + "Fix login"})
-        self.assertEqual(plan(tab("mine"), panes, {}, {}), {})
-        self.assertEqual(plan(tab("mine"), panes, {"t1": "Old"}, {}), {})
+        self.assertEqual(plan(tab("mine"), panes, {}, {}), {"t1": CLAUDE + "mine"})
+        self.assertEqual(plan(tab("mine"), panes, {"t1": "Old"}, {}), {"t1": CLAUDE + "mine"})
         written = {"t1": "Fix login"}
         self.assertEqual(plan(tab("Fix login"), panes, written, {}), {"t1": CLAUDE + "Fix login"})
         self.assertEqual(plan(tab(CLAUDE + "Fix login"), panes, written, {}), {})
-        self.assertEqual(plan(tab(CLAUDE + "Fix login"), [], written, {}), {"t1": "Fix login"})
+        self.assertEqual(plan(tab(CLAUDE + "Fix login"), [], written, {}), {"t1": SHELL + "Fix login"})
         self.assertEqual(plan(tab(CLAUDE + "mine"), panes, written, {}), {})
 
     def test_skips_placeholders_other_agents_and_shared_tabs(self):
@@ -52,7 +52,7 @@ class ConciseTabsTest(unittest.TestCase):
         unnamed = {}
         self.assertEqual(plan(tab("api"), editor, {}, unnamed), {"t1": NVIM + "api"})
         self.assertEqual(plan(tab(NVIM + "api"), editor, {}, unnamed), {})
-        self.assertEqual(plan(tab(NVIM + "api"), shell, {}, unnamed), {"t1": "api"})
+        self.assertEqual(plan(tab(NVIM + "api"), shell, {}, unnamed), {"t1": SHELL + "api"})
         self.assertEqual(plan(tab("2"), editor, {}, unnamed), {"t1": NVIM + "nvim"})
         self.assertEqual(plan(tab(NVIM + "nvim"), editor, {}, unnamed), {})
         self.assertEqual(plan(tab(NVIM + "nvim"), shell, {}, unnamed), {"t1": "2"})
@@ -67,6 +67,15 @@ class ConciseTabsTest(unittest.TestCase):
         self.assertEqual(plan(tab("3"), panes, written, {}), {"t1": NVIM + "Fix login"})
         self.assertEqual(plan(tab(NVIM + "Fix login"), panes, written, {}), {})
 
+    def test_gives_named_tabs_an_icon_for_what_runs_in_them(self):
+        shell = [{"tab_id": "t1"}]
+        self.assertEqual(plan(tab("home"), shell, {}, {}), {"t1": SHELL + "home"})
+        self.assertEqual(plan(tab(SHELL + "home"), shell, {}, {}), {})
+        self.assertEqual(plan(tab(SHELL + "home"), [pane("x", "omp")], {}, {}), {"t1": AGENTS["omp"] + "home"})
+        self.assertEqual(plan(tab("home"), [pane("x"), pane("y", "omp")], {}, {}), {"t1": SHELL + "home"})
+        for label in ("2", "\uf121  dev-1", "\U000f05d2 other"):  # unnamed, or with an icon of its own
+            self.assertEqual(plan(tab(label), shell, {}, {}), {}, label)
+
     def test_tracks_neovim_start_and_exit(self):
         def updated(title):
             return {"type": "pane_updated", "pane": {"pane_id": "p1", "terminal_title_stripped": title}}
@@ -79,6 +88,7 @@ class ConciseTabsTest(unittest.TestCase):
         track(updated("nvim"), editing)
         self.assertTrue(track({"type": "pane_closed", "pane_id": "p1"}, editing))
         self.assertFalse(track({}, editing))
+        self.assertTrue(track({"type": "tab_renamed", "tab_id": "t1"}, editing))
 
 
 if __name__ == "__main__":
