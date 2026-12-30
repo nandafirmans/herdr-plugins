@@ -1,14 +1,18 @@
-"""Name unnamed Herdr tabs after their Claude Code or OMP session title."""
+"""Name unnamed Herdr tabs after their agent session, and mark tabs running Neovim."""
 
 import fcntl
 import json
 import os
 import re
+import socket
 import subprocess
+import sys
 from pathlib import Path
 
 MAX_LENGTH = 24
-AGENTS = {"claude", "omp"}
+# Nerd Font icons put before a tab's name.
+AGENTS = {"claude": "\uf069 ", "omp": "\U000f03ff "}  # asterisk, pi
+NVIM = "\uf36f "
 FILLER = set(
     "a an the in on of for from to with and or via by into stuff "
     "add check create diagnose implement investigate review update".split()
@@ -41,23 +45,63 @@ def session_title(pane):
     return bare
 
 
-def plan(tabs, panes, written):
-    """Return {tab_id: label} for tabs that are unnamed or still carry our label."""
-    agents = {}
+def runs_nvim(pane):
+    # The shell titles the pane after the command it runs.
+    return pane.get("terminal_title_stripped", "").split(" ")[0] == "nvim"
+
+
+def track(event, editing):
+    """Update the panes running Neovim; return True if a tab icon may need to change."""
+    pane = event.get("pane", {})
+    pane_id = pane.get("pane_id") or event.get("pane_id")
+    running = event.get("type") == "pane_updated" and runs_nvim(pane)
+    if running == (pane_id in editing):
+        return False
+    editing.symmetric_difference_update({pane_id})
+    return True
+
+
+def plan(tabs, panes, written, unnamed):
+    """Return {tab_id: label} for tabs whose label should change.
+
+    written holds our session names; unnamed holds the numbers of tabs shown as "nvim".
+    Both are updated in place.
+    """
+    agents, editing = {}, set()
     for pane in panes:
         if pane.get("agent"):
             agents.setdefault(pane["tab_id"], []).append(pane)
+        if runs_nvim(pane):
+            editing.add(pane["tab_id"])
 
     renames = {}
     for tab in tabs:
         tab_id, current = tab["tab_id"], tab["label"]
+        name = current
+        for icon in (NVIM, *AGENTS.values()):
+            bare = current.removeprefix(icon)
+            # An agent icon on a name we did not write is the user's own.
+            if bare != current and (icon == NVIM or written.get(tab_id) == bare):
+                name = bare
+        original = unnamed.pop(tab_id, None)
+        if name != current and original:
+            name = original
         in_tab = agents.get(tab_id, [])
-        if len(in_tab) != 1 or in_tab[0]["agent"] not in AGENTS:
-            continue
-        if not current.isdigit() and written.get(tab_id) != current:
-            continue
-        label = concise(session_title(in_tab[0]))
-        if label and label != current:
+        agent = in_tab[0]["agent"] if len(in_tab) == 1 else None
+        if agent in AGENTS:
+            if name.isdigit() or written.get(tab_id) == name:
+                session = concise(session_title(in_tab[0]))
+                if session:
+                    name = written[tab_id] = session
+        label = name
+        if tab_id in editing:
+            if name.isdigit():
+                unnamed[tab_id] = name
+                label = "nvim"
+            label = NVIM + label
+        elif agent in AGENTS and written.get(tab_id) == name:
+            label = AGENTS[agent] + label
+        if label != current:
             renames[tab_id] = label
     return renames
 
@@ -68,26 +112,69 @@ def herdr(*args):
     return json.loads(result.stdout)["result"] if result.stdout.strip() else {}
 
 
-def main():
-    state_dir = Path(os.environ["HERDR_PLUGIN_STATE_DIR"])
+def sync(state_dir, server):
     with open(state_dir / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        # Tab IDs are only unique within one Herdr server.
-        server = re.sub(r"\W+", "_", os.environ["HERDR_SOCKET_PATH"])
         state_file = state_dir / f"{server}.json"
-        written = json.loads(state_file.read_text()) if state_file.exists() else {}
+        state = json.loads(state_file.read_text()) if state_file.exists() else {}
+        unnamed = state.pop("unnamed", {})
 
         tabs = herdr("tab", "list")["tabs"]
-        renames = plan(tabs, herdr("pane", "list")["panes"], written)
+        renames = plan(tabs, herdr("pane", "list")["panes"], state, unnamed)
+
+        open_tabs = {tab["tab_id"] for tab in tabs}
+        kept = {key: value for key, value in state.items() if key in open_tabs}
+        kept["unnamed"] = {key: value for key, value in unnamed.items() if key in open_tabs}
+        # Saved before renaming, so a failed rename cannot lose a tab's number.
+        temporary = state_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(kept))
+        temporary.replace(state_file)
+
         for tab_id, label in renames.items():
             herdr("tab", "rename", tab_id, label)
-            written[tab_id] = label
 
-            open_tabs = {tab["tab_id"] for tab in tabs}
-            kept = {key: value for key, value in written.items() if key in open_tabs}
-            temporary = state_file.with_suffix(".tmp")
-            temporary.write_text(json.dumps(kept))
-            temporary.replace(state_file)
+
+def watch(state_dir, server):
+    """Sync when Neovim starts or exits; Herdr runs no plugin hook for that."""
+    with open(state_dir / f"{server}.watch.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # already watching this server
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.connect(os.environ["HERDR_SOCKET_PATH"])
+            request = {
+                "id": "watch",
+                "method": "events.subscribe",
+                "params": {"subscriptions": [{"type": "pane.updated"}, {"type": "pane.closed"}]},
+            }
+            connection.sendall((json.dumps(request) + "\n").encode())
+            editing = set()
+            # Ends when the server closes the socket.
+            for line in connection.makefile():
+                if track(json.loads(line).get("data", {}), editing):
+                    try:
+                        sync(state_dir, server)
+                    except subprocess.SubprocessError as error:
+                        print(error, file=sys.stderr)
+
+
+def main():
+    state_dir = Path(os.environ["HERDR_PLUGIN_STATE_DIR"])
+    # Tab IDs are only unique within one Herdr server.
+    server = re.sub(r"\W+", "_", os.environ["HERDR_SOCKET_PATH"])
+    if "--watch" in sys.argv:
+        watch(state_dir, server)
+        return
+    # Detached, so this hook can exit; a second watcher exits at once.
+    subprocess.Popen(
+        [sys.executable, __file__, "--watch"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    sync(state_dir, server)
 
 
 if __name__ == "__main__":

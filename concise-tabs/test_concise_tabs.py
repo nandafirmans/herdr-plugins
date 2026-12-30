@@ -1,6 +1,6 @@
 import unittest
 
-from concise_tabs import MAX_LENGTH, concise, plan
+from concise_tabs import AGENTS, MAX_LENGTH, NVIM, concise, plan, track
 
 
 def pane(title, agent="claude", tab="t1"):
@@ -9,6 +9,9 @@ def pane(title, agent="claude", tab="t1"):
 
 def tab(label):
     return [{"tab_id": "t1", "label": label}]
+
+
+CLAUDE = AGENTS["claude"]
 
 
 class ConciseTabsTest(unittest.TestCase):
@@ -27,17 +30,51 @@ class ConciseTabsTest(unittest.TestCase):
 
     def test_names_unnamed_and_own_tabs_only(self):
         panes = [pane("Fix login")]
-        self.assertEqual(plan(tab("3"), panes, {}), {"t1": "Fix login"})
-        self.assertEqual(plan(tab("Old"), panes, {"t1": "Old"}), {"t1": "Fix login"})
-        self.assertEqual(plan(tab("mine"), panes, {}), {})
-        self.assertEqual(plan(tab("mine"), panes, {"t1": "Old"}), {})
-        self.assertEqual(plan(tab("Fix login"), panes, {"t1": "Fix login"}), {})
+        self.assertEqual(plan(tab("3"), panes, {}, {}), {"t1": CLAUDE + "Fix login"})
+        self.assertEqual(plan(tab("Old"), panes, {"t1": "Old"}, {}), {"t1": CLAUDE + "Fix login"})
+        self.assertEqual(plan(tab("mine"), panes, {}, {}), {})
+        self.assertEqual(plan(tab("mine"), panes, {"t1": "Old"}, {}), {})
+        written = {"t1": "Fix login"}
+        self.assertEqual(plan(tab("Fix login"), panes, written, {}), {"t1": CLAUDE + "Fix login"})
+        self.assertEqual(plan(tab(CLAUDE + "Fix login"), panes, written, {}), {})
+        self.assertEqual(plan(tab(CLAUDE + "Fix login"), [], written, {}), {"t1": "Fix login"})
+        self.assertEqual(plan(tab(CLAUDE + "mine"), panes, written, {}), {})
 
     def test_skips_placeholders_other_agents_and_shared_tabs(self):
         for title in ("Claude Code", "claude --resume", "me@host:~/x", "π: my-app", "my-app", ""):
-            self.assertEqual(plan(tab("1"), [pane(title)], {}), {}, title)
-        self.assertEqual(plan(tab("1"), [pane("Fix login", "codex")], {}), {})
-        self.assertEqual(plan(tab("1"), [pane("One"), pane("Two")], {}), {})
+            self.assertEqual(plan(tab("1"), [pane(title)], {}, {}), {}, title)
+        self.assertEqual(plan(tab("1"), [pane("Fix login", "codex")], {}, {}), {})
+        self.assertEqual(plan(tab("1"), [pane("One"), pane("Two")], {}, {}), {})
+
+    def test_marks_neovim_tabs_and_restores_them(self):
+        editor = [{"tab_id": "t1", "terminal_title_stripped": "nvim"}]
+        shell = [{"tab_id": "t1", "terminal_title_stripped": "me@host:~/x"}]
+        unnamed = {}
+        self.assertEqual(plan(tab("api"), editor, {}, unnamed), {"t1": NVIM + "api"})
+        self.assertEqual(plan(tab(NVIM + "api"), editor, {}, unnamed), {})
+        self.assertEqual(plan(tab(NVIM + "api"), shell, {}, unnamed), {"t1": "api"})
+        self.assertEqual(plan(tab("2"), editor, {}, unnamed), {"t1": NVIM + "nvim"})
+        self.assertEqual(plan(tab(NVIM + "nvim"), editor, {}, unnamed), {})
+        self.assertEqual(plan(tab(NVIM + "nvim"), shell, {}, unnamed), {"t1": "2"})
+
+    def test_names_session_beside_neovim(self):
+        panes = [pane("Fix login"), {"tab_id": "t1", "terminal_title_stripped": "nvim"}]
+        written = {}
+        self.assertEqual(plan(tab("3"), panes, written, {}), {"t1": NVIM + "Fix login"})
+        self.assertEqual(plan(tab(NVIM + "Fix login"), panes, written, {}), {})
+
+    def test_tracks_neovim_start_and_exit(self):
+        def updated(title):
+            return {"type": "pane_updated", "pane": {"pane_id": "p1", "terminal_title_stripped": title}}
+
+        editing = set()
+        self.assertFalse(track(updated("zsh"), editing))
+        self.assertTrue(track(updated("nvim"), editing))
+        self.assertFalse(track(updated("nvim"), editing))
+        self.assertTrue(track(updated("zsh"), editing))
+        track(updated("nvim"), editing)
+        self.assertTrue(track({"type": "pane_closed", "pane_id": "p1"}, editing))
+        self.assertFalse(track({}, editing))
 
 
 if __name__ == "__main__":
