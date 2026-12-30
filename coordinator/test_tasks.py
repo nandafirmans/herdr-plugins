@@ -146,7 +146,7 @@ class TasksTest(unittest.TestCase):
         agents[0]["agent_status"] = "working"
         busy = "\n".join(part for _, line in board([dict.fromkeys(FIELDS, "") | dict(zip(FIELDS, rows[3]))], agents, SPACES, 130) for _, part in line)
         self.assertNotIn("\uf071", busy)
-        self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", None, None])
+        self.assertEqual([lines[name][0]["pane"] for name in ("Running", "Shipped", "Lost")], ["a", "boss", "boss"])  # a closed coordinator: the only open one
         self.assertEqual((lines["Approve"][0]["pane"], lines["Approve"][0]["place"]), ("boss", "coordinator"))
         self.assertTrue(all(len(line) <= 130 for _, line in found))
 
@@ -341,6 +341,22 @@ class TasksTest(unittest.TestCase):
         boss = agent("gone", "idle", "coordinator")
         self.assertNotIn("standard", plain([board([task], [boss], SPACES, 130)[1][1]])[0])  # one project: no column
         self.assertEqual(plain(popup.hang([], "merge the branch hotfix-avatar-photos now", 26)), ["merge the branch", "hotfix-avatar-photos now"])
+
+    def test_a_closed_coordinator_is_replaced_by_the_only_open_one(self):
+        task = dict.fromkeys(FIELDS, "") | {"id": "1", "status": "needs-you", "task": "Fix", "coordinator": "gone", "options": "Merge it<br>Wait"}
+        new, other = agent("new", "working", "\uf0e8  coordinator"), agent("other", "idle", "\uf0e8  coordinator")
+        old, plain_agent = agent("old", "idle", "\uf0e8  old coordinator"), agent("p", "idle")
+
+        def receiver(*agents):
+            node = board([task], list(agents), SPACES, 130)[1][0]
+            return node["boss"], len(node["options"]), node["about"]["Coordinator"]
+
+        self.assertEqual(receiver(new, old, plain_agent), ("new", 2, "no coordinator"))  # it is not the owner yet
+        self.assertEqual(receiver(new, other), (None, 0, "no coordinator"))  # never a guess between two
+        self.assertEqual(receiver(old, plain_agent), (None, 0, "no coordinator"))
+        self.assertEqual(receiver(new, agent("gone", "idle", "\uf0e8  coordinator"))[0], "gone")  # its own wins
+        # Another coordinator being busy says nothing about a stopped task it does not own.
+        self.assertTrue(popup.progress(task | {"status": "doing", "worker": "dev-1"}, [new])[3])
 
     def test_a_usage_limit_is_told_apart_from_other_stops(self):
         box = "\n\n───\n❯ try this next\n───\n  Opus | 21% context\n  ⏵⏵ auto mode on"

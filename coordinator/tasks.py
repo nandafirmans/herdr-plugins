@@ -156,15 +156,23 @@ def relabel(agents, tasks):
     return found
 
 
+def coordinators(agents):
+    """Return the coordinators that are open, without those a new one took over from."""
+    links = [((agent.get("tokens") or {}).get("link", ""), agent) for agent in agents]
+    return [agent for link, agent in links if link.endswith("coordinator") and not link.endswith(OLD)]
+
+
 def progress(task, agents):
     """Return (worker or None, coordinator or None, the worker's state, whether a task in progress stands still).
 
-    Of several workers it is the one at work, or else the last one named that is still there."""
+    Of several workers it is the one at work, or else the last one named that is still there.
+    When the task's own coordinator is closed, it is the only open one, which owns the task once it updates it."""
     found = [agent for name in names(task) for agent in agents if agent.get("name") == name]
     worker = next((agent for agent in found if agent["agent_status"] == "working"), found[-1] if found else None)
-    boss = next((agent for agent in agents if agent["pane_id"] == task["coordinator"]), None)
+    owner = next((agent for agent in agents if agent["pane_id"] == task["coordinator"]), None)
+    boss = owner or (coordinators(agents)[0] if len(coordinators(agents)) == 1 else None)
     state = worker["agent_status"] if worker else "gone" if task["worker"] else "no worker"
-    handled = boss and boss["agent_status"] == "working"  # its coordinator may be moving it on right now
+    handled = owner and owner["agent_status"] == "working"  # its coordinator may be moving it on right now
     return worker, boss, state, task["status"] == "doing" and not task.get("answered") and state not in ("working", "unknown") and not handled
 
 
@@ -266,7 +274,7 @@ def board(tasks, agents, workspaces, width, out={}):
         status = task["status"]
         worker, boss, state, stale = progress(task, agents)
         state = out.get(task["worker"], state) if stale else state
-        space = labels.get(boss["workspace_id"], "?") if boss else "no coordinator" if status != "done" else ""
+        space = labels.get(boss["workspace_id"], "?") if boss and boss["pane_id"] == task["coordinator"] else "no coordinator" if status != "done" else ""
         # The user answers the coordinator; only a running task leads to its worker, to watch it.
         target = (worker or boss) if status == "doing" and not task.get("answered") else (boss or worker)
         pane, place = (target or {}).get("pane_id"), "worker" if target and target is worker else "coordinator"
@@ -947,6 +955,9 @@ def main(screen):
                 with suppress(OSError):  # it is sent; without this note the task only moves later
                     remember(shown["key"].removeprefix("task "), shown["about"]["Note"], answer, time.time())
                 opened, notice, loaded = None, "Sent to the coordinator.", None
+            continue
+        if shown and enter:
+            notice = "Its coordinator is closed and several are open. Ask one to take over this task." if coordinators(agents) else "No coordinator is open. Type /coordinator in an agent, then reply here."
             continue
         if shown and not (key == ord("g") and shown["pane"]):
             if key in (ord("q"), 27, curses.KEY_LEFT, curses.KEY_BACKSPACE, 127):
