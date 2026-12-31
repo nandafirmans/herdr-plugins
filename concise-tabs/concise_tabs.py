@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_LENGTH = 24
 # Nerd Font icons put before a tab's name.
-AGENTS = {"claude": "\uf069 ", "omp": "\U000f03ff "}  # asterisk, pi
+AGENTS = {"claude": "\uf069 ", "omp": "\U000f03ff ", "opencode": "\U000f0169 "}  # asterisk, pi, braces
 NVIM = "\uf36f "
 SHELL = "\uf120 "
 EVENTS = ("pane.updated", "pane.closed", "pane.agent_detected", "tab.created", "tab.renamed")
@@ -39,11 +39,11 @@ def concise(title):
 def session_title(pane):
     """Return the pane's session title, or "" while it only shows a placeholder."""
     title = pane.get("terminal_title_stripped", "")
-    bare = re.sub(r"^π\s*:?\s*", "", title)
+    bare = re.sub(r"^(?:π\s*:?|OC \|)\s*", "", title)  # the markers of OMP and OpenCode
     folders = {Path(pane.get(key) or "").name for key in ("cwd", "foreground_cwd")}
     is_shell_title = re.match(r"\S+@\S+:", bare)
     is_command = bare.split(" ")[0] in AGENTS
-    if is_shell_title or is_command or bare in folders | {"Claude Code"}:
+    if is_shell_title or is_command or bare in folders | {"Claude Code", "OpenCode"}:
         return ""
     return bare
 

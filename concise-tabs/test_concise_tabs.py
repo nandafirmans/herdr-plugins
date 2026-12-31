@@ -40,6 +40,13 @@ class ConciseTabsTest(unittest.TestCase):
         self.assertEqual(plan(tab(CLAUDE + "Fix login"), [], written, {}), {"t1": SHELL + "Fix login"})
         self.assertEqual(plan(tab(CLAUDE + "mine"), panes, written, {}), {})
 
+    def test_names_opencode_tabs(self):
+        icon = AGENTS["opencode"]
+        self.assertEqual(plan(tab("9"), [pane("OC | Fix button text", "opencode")], {}, {}), {"t1": icon + "Fix button text"})
+        self.assertEqual(plan(tab("mine"), [pane("OC | Fix button text", "opencode")], {}, {}), {"t1": icon + "mine"})
+        for title in ("OpenCode", "opencode --continue", "OC | "):
+            self.assertEqual(plan(tab("9"), [pane(title, "opencode")], {}, {}), {}, title)
+
     def test_skips_placeholders_other_agents_and_shared_tabs(self):
         for title in ("Claude Code", "claude --resume", "me@host:~/x", "π: my-app", "my-app", ""):
             self.assertEqual(plan(tab("1"), [pane(title)], {}, {}), {}, title)
